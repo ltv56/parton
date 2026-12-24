@@ -15,6 +15,9 @@ use windows_core::{Error, Interface, Result};
 ///
 /// The default Direct2D mode loads the graphics driver into the process, which costs far more
 /// memory than a small window needs.
+///
+/// Drop it before `main` returns. A surface still held by a thread local at that point crashes the
+/// process while it exits.
 pub struct Surface {
     factory: ID2D1Factory,
     target: RefCell<ID2D1DCRenderTarget>,
