@@ -45,9 +45,12 @@ impl Surface {
 
     pub(crate) fn with_alpha(dpi: f32, alpha: D2D1_ALPHA_MODE) -> Result<Self> {
         check_dpi(dpi)?;
+        // SAFETY: this factory has no locks of its own. `Surface` is not `Sync`, so only one thread at
+        // a time can use it.
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let d2d = Direct2D {
+            // SAFETY: no input, both arguments are optional.
             default_state: unsafe { factory.CreateDrawingStateBlock(None, None)? },
             target: RefCell::new(create_target(&factory, alpha)?),
             factory,
@@ -107,6 +110,8 @@ impl Surface {
     ) -> Result<R> {
         // A clone, so `paint` may call back into this surface without a borrow panic.
         let target = self.d2d.target.borrow().clone();
+        // SAFETY: `area` and the state block outlive the calls. `hdc` is a handle, not a pointer:
+        // Windows looks it up and refuses a bad one.
         unsafe {
             target.BindDC(hdc, area)?;
             target.SetDpi(self.dpi.get(), self.dpi.get());
@@ -140,12 +145,14 @@ impl<T> Deref for LeakOnExit<T> {
 
 impl<T> Drop for LeakOnExit<T> {
     fn drop(&mut self) {
-        // documented, but in no SDK header, so the `windows` crate does not have it
+        // Documented, but in no SDK header, so the `windows` crate does not have it.
+        // SAFETY: takes nothing and returns a BOOLEAN, which is one byte.
         #[link(name = "ntdll")]
         unsafe extern "system" {
             safe fn RtlDllShutdownInProgress() -> u8;
         }
         if RtlDllShutdownInProgress() == 0 {
+            // SAFETY: the value is dropped only here, and nothing can use it after `drop`.
             unsafe { ManuallyDrop::drop(&mut self.0) };
         }
     }
@@ -156,12 +163,14 @@ struct OpenFrame<'a>(&'a ID2D1DCRenderTarget);
 
 impl OpenFrame<'_> {
     fn end(self) -> Result<()> {
+        // SAFETY: both arguments are optional. `drop` is skipped, so the frame ends once.
         unsafe { ManuallyDrop::new(self).0.EndDraw(None, None) }
     }
 }
 
 impl Drop for OpenFrame<'_> {
     fn drop(&mut self) {
+        // SAFETY: both arguments are optional.
         let _ = unsafe { self.0.EndDraw(None, None) };
     }
 }
@@ -175,6 +184,7 @@ fn create_target(factory: &ID2D1Factory, alpha: D2D1_ALPHA_MODE) -> Result<ID2D1
         },
         ..Default::default()
     };
+    // SAFETY: `properties` outlives the call.
     unsafe { factory.CreateDCRenderTarget(&properties) }
 }
 
