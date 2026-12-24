@@ -15,16 +15,17 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWriteCreateFactory, IDWriteFactory,
     IDWriteTextFormat,
 };
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_SYSTEM_AWARE, GetDpiForSystem, GetDpiForWindow,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    GetClientRect, GetMessageW, IDC_ARROW, LoadCursorW, MSG, PostQuitMessage, RegisterClassW,
-    SW_SHOW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_DESTROY, WM_ERASEBKGND, WM_PAINT,
+    GetClientRect, GetMessageW, IDC_ARROW, IsZoomed, LoadCursorW, MSG, PostQuitMessage,
+    RegisterClassW, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_PAINT,
     WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{Result, w};
@@ -81,16 +82,15 @@ impl App {
     fn paint(&self, hwnd: HWND, hdc: HDC) -> Result<()> {
         let mut client = RECT::default();
         unsafe { GetClientRect(hwnd, &mut client)? };
-        let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+        let (width, height) = (client.right as u32, client.bottom as u32);
         self.surface
-            .draw(hdc.0, client.right as u32, client.bottom as u32, |frame| {
-                self.draw(frame, client.right as f32 / scale)
-            })
+            .draw(hdc.0, width, height, |frame| self.draw(frame))
     }
 
-    fn draw(&self, frame: &Frame, width: f32) -> Result<()> {
+    fn draw(&self, frame: &Frame) -> Result<()> {
         let target: &ID2D1DCRenderTarget = frame.as_interface();
         unsafe {
+            let width = target.GetSize().width;
             target.Clear(Some(&BACKGROUND));
             let brush = target.CreateSolidColorBrush(&CARD, None)?;
             for (i, line) in LINES.iter().enumerate() {
@@ -141,6 +141,29 @@ fn paint(hwnd: HWND) {
     let _ = unsafe { EndPaint(hwnd, &ps) };
 }
 
+fn dpi_changed(hwnd: HWND, dpi: f32, suggested: RECT) {
+    // The borrow ends here: SetWindowPos calls back into wnd_proc.
+    let changed = APP.with_borrow(|app| app.as_ref().map(|app| app.surface.set_dpi(dpi)));
+    if let Some(Err(e)) = changed {
+        eprintln!("DPI change failed: {e}");
+    }
+    unsafe {
+        // The suggested rectangle is for the restored size, so it would shrink a maximized window.
+        if !IsZoomed(hwnd).as_bool() {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -150,6 +173,12 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_PAINT => {
             paint(hwnd);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let dpi = (wparam.0 & 0xFFFF) as f32;
+            let suggested = unsafe { *(lparam.0 as *const RECT) };
+            dpi_changed(hwnd, dpi, suggested);
             LRESULT(0)
         }
         // every frame covers the whole window
@@ -164,7 +193,7 @@ unsafe extern "system" fn wnd_proc(
 
 fn main() -> Result<()> {
     unsafe {
-        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE)?;
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
         let instance = GetModuleHandleW(None)?.into();
         let class = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,

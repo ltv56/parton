@@ -140,6 +140,22 @@ fn sizes_are_scaled_by_the_dpi() {
 }
 
 #[test]
+fn the_dpi_can_change_between_frames() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(40, 40));
+    let paint = |frame: &Frame| {
+        clear(frame, RED);
+        fill(frame, [10.0, 10.0, 20.0, 20.0], BLUE)
+    };
+    bitmap.draw(&surface, paint).unwrap();
+    assert_eq!((bitmap.pixel(10, 10), bitmap.pixel(29, 29)), (BLUE, RED));
+
+    surface.set_dpi(144.0).unwrap();
+    bitmap.draw(&surface, paint).unwrap();
+    assert_eq!((bitmap.pixel(14, 15), bitmap.pixel(15, 15)), (RED, BLUE));
+    assert_eq!((bitmap.pixel(29, 29), bitmap.pixel(30, 29)), (BLUE, RED));
+}
+
+#[test]
 fn a_failed_frame_does_not_break_the_next_one() {
     let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(8, 8));
     let failed: Result<()> = bitmap.draw(&surface, |frame| {
@@ -178,6 +194,18 @@ fn a_dpi_that_makes_no_sense_is_refused() {
         let refused = Surface::new(dpi).err().map(|e| e.code());
         assert_eq!(refused, Some(E_INVALIDARG), "{dpi}");
     }
+
+    let (surface, bitmap) = (Surface::new(144.0).unwrap(), Bitmap::new(40, 40));
+    for dpi in [0.0, -96.0, f32::NAN, f32::INFINITY] {
+        let refused = surface.set_dpi(dpi).err().map(|e| e.code());
+        assert_eq!(refused, Some(E_INVALIDARG), "{dpi}");
+    }
+    let still_144 = |frame: &Frame| {
+        clear(frame, RED);
+        fill(frame, [10.0, 10.0, 20.0, 20.0], BLUE)
+    };
+    bitmap.draw(&surface, still_144).unwrap();
+    assert_eq!((bitmap.pixel(14, 15), bitmap.pixel(15, 15)), (RED, BLUE));
 }
 
 #[test]

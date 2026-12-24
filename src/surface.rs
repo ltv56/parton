@@ -26,9 +26,7 @@ pub struct Frame<'a> {
 impl Surface {
     /// `dpi` is the DPI of the window, 96 at 100% scaling.
     pub fn new(dpi: f32) -> Result<Self> {
-        if !(dpi.is_finite() && dpi > 0.0) {
-            return Err(E_INVALIDARG.into());
-        }
+        check_dpi(dpi)?;
         let properties = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -44,6 +42,13 @@ impl Surface {
             factory.CreateDCRenderTarget(&properties)?
         };
         Ok(Self { target })
+    }
+
+    /// Call it when the window gets `WM_DPICHANGED`, then repaint. A refused DPI changes nothing.
+    pub fn set_dpi(&self, dpi: f32) -> Result<()> {
+        check_dpi(dpi)?;
+        unsafe { self.target.SetDpi(dpi, dpi) };
+        Ok(())
     }
 
     /// Draws one frame on `hdc`, an `HDC` such as the one `BeginPaint` returns.
@@ -75,6 +80,15 @@ impl Surface {
         let value = painted?;
         ended?;
         Ok(value)
+    }
+}
+
+/// `SetDpi` reports no error: it turns 0 into 96, ignores a negative DPI and keeps infinity.
+fn check_dpi(dpi: f32) -> Result<()> {
+    if dpi.is_finite() && dpi > 0.0 {
+        Ok(())
+    } else {
+        Err(E_INVALIDARG.into())
     }
 }
 
