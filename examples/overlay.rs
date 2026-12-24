@@ -380,7 +380,5 @@ fn main() -> Result<()> {
             DispatchMessageW(&msg);
         }
     }
-    // Left to the thread local, the surface would be dropped too late and crash the exit.
-    APP.set(None);
     Ok(())
 }

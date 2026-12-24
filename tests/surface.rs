@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, GdiFlush, HBITMAP, HDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::core::{Error, Result, w};
+use windows::core::{Error, IUnknown, Interface, Result, w};
 
 const RED: u32 = 0xFF0000;
 const BLUE: u32 = 0x0000FF;
@@ -325,6 +325,24 @@ fn any_other_error_is_not_painted_again() {
     });
     assert_eq!(failed.unwrap_err().code(), E_FAIL);
     assert_eq!(runs, 1);
+}
+
+#[test]
+fn a_dropped_surface_frees_its_target() {
+    let surface = Surface::new(96.0).unwrap();
+    let target = Bitmap::new(10, 10)
+        .draw(&surface, |frame| {
+            Ok(frame.as_interface::<ID2D1DCRenderTarget>().clone())
+        })
+        .unwrap();
+    drop(surface);
+
+    let target: IUnknown = target.into();
+    let owners = unsafe {
+        (target.vtable().AddRef)(target.as_raw());
+        (target.vtable().Release)(target.as_raw())
+    };
+    assert_eq!(owners, 1, "only this test should still hold it");
 }
 
 #[test]
