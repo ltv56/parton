@@ -49,6 +49,47 @@ fn paint(surface: &Surface, hwnd: HWND) -> Result<()> {
 cargo run --example window
 ```
 
+`LayeredSurface` does the same for popups and overlays with see-through parts. Create the window with `WS_EX_LAYERED`. There is no `WM_PAINT` here: call `draw` when something changes, and Windows keeps the frame.
+
+```rust
+use parton::LayeredSurface;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1DCRenderTarget};
+use windows::core::Result;
+
+const DARK: D2D1_COLOR_F = D2D1_COLOR_F { r: 0.07, g: 0.07, b: 0.09, a: 0.8 };
+
+/// Shows a 200 x 48 bar at the top left of the screen, at 100% scaling.
+fn show(surface: &LayeredSurface, hwnd: HWND) -> Result<()> {
+    let bar = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: 0.0, top: 0.0, right: 200.0, bottom: 48.0 },
+        radiusX: 12.0,
+        radiusY: 12.0,
+    };
+    // position and size in pixels, then the opacity of the whole window
+    surface.draw(hwnd.0, (24, 24), (200, 48), 255, |frame| {
+        let target: &ID2D1DCRenderTarget = frame.as_interface();
+        unsafe {
+            let brush = target.CreateSolidColorBrush(&DARK, None)?;
+            target.FillRoundedRectangle(&bar, &brush);
+        }
+        Ok(())
+    })
+}
+
+/// Fades the bar without drawing it again.
+fn dim(hwnd: HWND) -> Result<()> {
+    LayeredSurface::set_opacity(hwnd.0, 128)
+}
+```
+
+[examples/overlay.rs](examples/overlay.rs) is a bar that stays on top, never takes the focus, fades, and can be dragged between monitors:
+
+```sh
+cargo run --example overlay
+```
+
 ## Development
 
 Windows only. CI runs these on every pull request:
@@ -59,7 +100,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-The tests draw into a memory bitmap and compare pixels, so they need no window and no GPU.
+The tests compare the pixels of memory bitmaps and use hidden windows, so nothing shows up on the screen and no GPU is needed.
 
 ## License
 
