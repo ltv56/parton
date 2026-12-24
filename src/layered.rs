@@ -32,6 +32,12 @@ impl LayeredSurface {
         })
     }
 
+    /// Works as [`Surface::set_dpi`]. `WM_DPICHANGED` can arrive while [`draw`](Self::draw) is moving
+    /// the window, so post yourself a message and draw again from there.
+    pub fn set_dpi(&self, dpi: f32) -> Result<()> {
+        self.surface.set_dpi(dpi)
+    }
+
     /// Draws one frame, then gives `hwnd` that picture, position and size in one step.
     ///
     /// `position` is on the screen. Both it and `size` are in pixels, and an empty size is refused.
@@ -272,6 +278,20 @@ mod tests {
         for pixel in pixels {
             let [b, g, r, a] = pixel.to_le_bytes();
             assert_eq!([r, g, b], [a; 3], "{pixel:08x}");
+        }
+    }
+
+    #[test]
+    fn the_dpi_can_change_between_frames() {
+        let surface = LayeredSurface::new(96.0).unwrap();
+        for (dpi, inside, outside) in [(96.0, 19, 20), (144.0, 29, 30)] {
+            surface.set_dpi(dpi).unwrap();
+            let canvas = Canvas::new((40, 40)).unwrap();
+            surface
+                .paint(&canvas, |frame| fill(frame, [0.0, 0.0, 20.0, 20.0], 1.0))
+                .unwrap();
+            let edge = (canvas.pixel(inside, inside), canvas.pixel(outside, inside));
+            assert_eq!(edge, (0xFFFFFFFF, 0), "{dpi}");
         }
     }
 

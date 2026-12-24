@@ -159,5 +159,7 @@ fn a_dpi_that_makes_no_sense_is_refused() {
     for dpi in [0.0, -96.0, f32::NAN, f32::INFINITY] {
         let refused = LayeredSurface::new(dpi).err().map(|e| e.code());
         assert_eq!(refused, Some(E_INVALIDARG), "{dpi}");
+        let refused = LayeredSurface::new(96.0).unwrap().set_dpi(dpi);
+        assert_eq!(refused.unwrap_err().code(), E_INVALIDARG, "{dpi}");
     }
 }

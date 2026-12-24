@@ -1,13 +1,13 @@
 //! A see-through bar on top of everything, drawn with `LayeredSurface`. It never takes the focus.
 //!
-//! Run it with `cargo run --example overlay`. Right-click the bar to close it.
+//! Run it with `cargo run --example overlay`. Drag the bar to move it, right-click it to close it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use parton::{Frame, LayeredSurface};
 use windows::Foundation::Numerics::Vector2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT, ID2D1DCRenderTarget,
@@ -24,11 +24,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IDC_ARROW,
-    LoadCursorW, MSG, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE, SetTimer, ShowWindow,
-    WM_DESTROY, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
+    IDC_ARROW, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WM_APP,
+    WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Result, w};
 
@@ -43,6 +46,7 @@ const MAX_TEXT_WIDTH: f32 = 420.0;
 
 const NEXT_LINE: usize = 1;
 const LINE_MS: u32 = 3000;
+const REDRAW: u32 = WM_APP;
 
 const LINES: [&str; 4] = [
     "Drawn on the CPU, with see-through corners.",
@@ -56,6 +60,8 @@ struct App {
     dwrite: IDWriteFactory,
     text: IDWriteTextFormat,
     line: Cell<usize>,
+    /// Where the bar was grabbed, while it is dragged.
+    grab: Cell<Option<(i32, i32)>>,
 }
 
 thread_local! {
@@ -91,6 +97,7 @@ impl App {
             dwrite,
             text,
             line: Cell::new(0),
+            grab: Cell::new(None),
         })
     }
 
@@ -145,8 +152,14 @@ fn draw(frame: &Frame, layout: &IDWriteTextLayout, width: f32, height: f32) -> R
     Ok(())
 }
 
-/// Where the bottom right corner of the bar goes.
+/// Where the bottom right corner of the bar goes: it stays, whatever the size of the next frame.
 fn corner(hwnd: HWND, margin: i32) -> Result<(i32, i32)> {
+    let mut bar = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut bar)? };
+    if bar.right > bar.left {
+        return Ok((bar.right, bar.bottom));
+    }
+    // the first frame
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -169,6 +182,29 @@ fn show(hwnd: HWND) {
     }
 }
 
+fn drag(hwnd: HWND, grab: (i32, i32), mouse: (i32, i32)) {
+    let mut bar = RECT::default();
+    unsafe {
+        if GetWindowRect(hwnd, &mut bar).is_ok() {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                bar.left + mouse.0 - grab.0,
+                bar.top + mouse.1 - grab.1,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// The mouse position in the window. It is negative left of it or above it.
+fn mouse(lparam: LPARAM) -> (i32, i32) {
+    let part = |bits: isize| i32::from(bits as i16);
+    (part(lparam.0), part(lparam.0 >> 16))
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -181,6 +217,43 @@ unsafe extern "system" fn wnd_proc(
                 app.line.set((app.line.get() + 1) % LINES.len());
             }
             show(hwnd);
+            LRESULT(0)
+        }
+        REDRAW => {
+            show(hwnd);
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let dpi = (wparam.0 & 0xFFFF) as f32;
+            if let Some(Err(e)) = app().map(|app| app.surface.set_dpi(dpi)) {
+                eprintln!("DPI change failed: {e}");
+            }
+            // It can come in the middle of a frame, so draw later.
+            let _ = unsafe { PostMessageW(Some(hwnd), REDRAW, WPARAM(0), LPARAM(0)) };
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            if let Some(app) = app() {
+                app.grab.set(Some(mouse(lparam)));
+                unsafe { SetCapture(hwnd) };
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if let Some(grab) = app().and_then(|app| app.grab.get()) {
+                drag(hwnd, grab, mouse(lparam));
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let _ = unsafe { ReleaseCapture() };
+            LRESULT(0)
+        }
+        // also when another window takes the mouse away
+        WM_CAPTURECHANGED => {
+            if let Some(app) = app() {
+                app.grab.set(None);
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
