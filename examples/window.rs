@@ -62,7 +62,8 @@ impl App {
     fn new(dpi: f32) -> Result<Self> {
         Ok(Self {
             surface: Surface::new(dpi)?,
-            text: TextFormat::new("Segoe UI", 15.0),
+            // for the Chinese line, the other languages look the same
+            text: TextFormat::new("Segoe UI", 15.0).with_locale("zh-CN"),
         })
     }
 

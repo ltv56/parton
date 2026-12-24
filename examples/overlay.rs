@@ -92,7 +92,8 @@ impl App {
     fn new(dpi: f32) -> Result<Self> {
         Ok(Self {
             surface: LayeredSurface::new(dpi)?,
-            text: TextFormat::new("Segoe UI", 18.0),
+            // for the Chinese line, the other languages look the same
+            text: TextFormat::new("Segoe UI", 18.0).with_locale("zh-CN"),
             line: Cell::new(0),
             line_since: Cell::new(Instant::now()),
             grab: Cell::new(None),
