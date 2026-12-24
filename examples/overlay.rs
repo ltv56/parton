@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
 use parton::{Frame, LayeredSurface};
 use windows::Foundation::Numerics::Vector2;
@@ -27,11 +28,11 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
-    IDC_ARROW, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WM_APP,
-    WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    IDC_ARROW, KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos,
+    ShowWindow, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Result, w};
 
@@ -46,6 +47,9 @@ const MAX_TEXT_WIDTH: f32 = 420.0;
 
 const NEXT_LINE: usize = 1;
 const LINE_MS: u32 = 3000;
+const FADE: usize = 2;
+const FRAME_MS: u32 = 16;
+const FADE_SECONDS: f32 = 0.25;
 const REDRAW: u32 = WM_APP;
 
 const LINES: [&str; 4] = [
@@ -60,6 +64,7 @@ struct App {
     dwrite: IDWriteFactory,
     text: IDWriteTextFormat,
     line: Cell<usize>,
+    line_since: Cell<Instant>,
     /// Where the bar was grabbed, while it is dragged.
     grab: Cell<Option<(i32, i32)>>,
 }
@@ -97,8 +102,20 @@ impl App {
             dwrite,
             text,
             line: Cell::new(0),
+            line_since: Cell::new(Instant::now()),
             grab: Cell::new(None),
         })
+    }
+
+    fn next_line(&self) {
+        self.line.set((self.line.get() + 1) % LINES.len());
+        self.line_since.set(Instant::now());
+    }
+
+    /// Rises fast at first, then slows down.
+    fn opacity(&self) -> u8 {
+        let left = 1.0 - (self.line_since.get().elapsed().as_secs_f32() / FADE_SECONDS).min(1.0);
+        (255.0 * (1.0 - left.powi(3))) as u8
     }
 
     /// Draws the current line on a bar that fits it.
@@ -121,6 +138,7 @@ impl App {
             hwnd.0,
             (right - size.0 as i32, bottom - size.1 as i32),
             (size.0 as u32, size.1 as u32),
+            self.opacity(),
             |frame| draw(frame, &layout, width, height),
         )
     }
@@ -214,9 +232,20 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_TIMER if wparam.0 == NEXT_LINE => {
             if let Some(app) = app() {
-                app.line.set((app.line.get() + 1) % LINES.len());
+                app.next_line();
             }
             show(hwnd);
+            unsafe { SetTimer(Some(hwnd), FADE, FRAME_MS, None) };
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == FADE => {
+            let opacity = app().map_or(255, |app| app.opacity());
+            if let Err(e) = LayeredSurface::set_opacity(hwnd.0, opacity) {
+                eprintln!("fading failed: {e}");
+            }
+            if opacity == 255 {
+                let _ = unsafe { KillTimer(Some(hwnd), FADE) };
+            }
             LRESULT(0)
         }
         REDRAW => {
@@ -299,6 +328,7 @@ fn main() -> Result<()> {
         APP.set(Some(Rc::new(App::new(GetDpiForWindow(hwnd) as f32)?)));
         show(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(Some(hwnd), FADE, FRAME_MS, None);
         SetTimer(Some(hwnd), NEXT_LINE, LINE_MS, None);
 
         let mut msg = MSG::default();

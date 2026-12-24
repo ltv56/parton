@@ -41,6 +41,7 @@ impl LayeredSurface {
     /// Draws one frame, then gives `hwnd` that picture, position and size in one step.
     ///
     /// `position` is on the screen. Both it and `size` are in pixels, and an empty size is refused.
+    /// `opacity` fades the whole window: 255 shows the frame as painted, 0 hides it.
     /// `paint` works as in [`Surface::draw`], but every frame starts fully transparent. When
     /// anything fails, the window keeps its last frame and place.
     ///
@@ -50,12 +51,32 @@ impl LayeredSurface {
         hwnd: *mut c_void,
         position: (i32, i32),
         size: (u32, u32),
+        opacity: u8,
         paint: impl FnMut(&Frame) -> Result<R>,
     ) -> Result<R> {
         let canvas = Canvas::new(size)?;
         let painted = self.paint(&canvas, paint)?;
-        canvas.show(HWND(hwnd), position)?;
+        canvas.show(HWND(hwnd), position, opacity)?;
         Ok(painted)
+    }
+
+    /// Changes the opacity of the frame `hwnd` already shows, without drawing it again.
+    pub fn set_opacity(hwnd: *mut c_void, opacity: u8) -> Result<()> {
+        let blend = blend(opacity);
+        unsafe {
+            UpdateLayeredWindow(
+                HWND(hwnd),
+                None,
+                None,
+                None,
+                None,
+                None,
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+        }
+        .map_err(failure)
     }
 
     fn paint<R>(&self, canvas: &Canvas, mut paint: impl FnMut(&Frame) -> Result<R>) -> Result<R> {
@@ -111,17 +132,12 @@ impl Canvas {
         }
     }
 
-    fn show(&self, hwnd: HWND, (x, y): (i32, i32)) -> Result<()> {
+    fn show(&self, hwnd: HWND, (x, y): (i32, i32), opacity: u8) -> Result<()> {
         let size = SIZE {
             cx: self.size.0 as i32,
             cy: self.size.1 as i32,
         };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
+        let blend = blend(opacity);
         unsafe {
             UpdateLayeredWindow(
                 hwnd,
@@ -146,6 +162,16 @@ impl Drop for Canvas {
             let _ = DeleteDC(self.dc);
             let _ = DeleteObject(self.bitmap.into());
         }
+    }
+}
+
+/// Uses the alpha of every pixel, times `opacity`.
+fn blend(opacity: u8) -> BLENDFUNCTION {
+    BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: opacity,
+        AlphaFormat: AC_SRC_ALPHA as u8,
     }
 }
 

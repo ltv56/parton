@@ -36,7 +36,9 @@ fn no_frame_leaves_gdi_handles_behind() {
         .unwrap()
     };
     let draw = |hwnd, size, paint: fn(&Frame) -> Result<()>| {
-        catch_unwind(AssertUnwindSafe(|| surface.draw(hwnd, (0, 0), size, paint)))
+        catch_unwind(AssertUnwindSafe(|| {
+            surface.draw(hwnd, (0, 0), size, 255, paint)
+        }))
     };
     let every_way_out = || {
         let good = draw(hwnd.0, (50, 50), |_| Ok(()));

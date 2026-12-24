@@ -86,7 +86,7 @@ fn the_window_takes_the_position_and_size_of_the_frame() {
     let (surface, window) = (LayeredSurface::new(96.0).unwrap(), Window::layered());
     // left of and above the main monitor
     for (position, size) in [((100, 200), (300, 50)), ((-700, -80), (64, 128))] {
-        let drawn = surface.draw(window.raw(), position, size, |frame| {
+        let drawn = surface.draw(window.raw(), position, size, 255, |frame| {
             half_white(frame)?;
             Ok("drawn")
         });
@@ -100,15 +100,16 @@ fn the_window_takes_the_position_and_size_of_the_frame() {
 fn a_failed_frame_leaves_the_window_alone() {
     let (surface, window) = (LayeredSurface::new(96.0).unwrap(), Window::layered());
     surface
-        .draw(window.raw(), (100, 200), (300, 50), half_white)
+        .draw(window.raw(), (100, 200), (300, 50), 255, half_white)
         .unwrap();
-    let failed: Result<()> =
-        surface.draw(window.raw(), (0, 0), (10, 10), |_| Err(Error::from(E_FAIL)));
+    let failed: Result<()> = surface.draw(window.raw(), (0, 0), (10, 10), 255, |_| {
+        Err(Error::from(E_FAIL))
+    });
     assert_eq!(failed.unwrap_err().code(), E_FAIL);
     assert_eq!(window.place(), [100, 200, 300, 50]);
 
     surface
-        .draw(window.raw(), (1, 2), (3, 4), half_white)
+        .draw(window.raw(), (1, 2), (3, 4), 255, half_white)
         .unwrap();
     assert_eq!(window.place(), [1, 2, 3, 4]);
 }
@@ -117,7 +118,7 @@ fn a_failed_frame_leaves_the_window_alone() {
 fn a_size_that_makes_no_sense_is_refused() {
     let (surface, window) = (LayeredSurface::new(96.0).unwrap(), Window::layered());
     for size in [(0, 10), (10, 0), (u32::MAX, 10), (10, u32::MAX)] {
-        let refused = surface.draw(window.raw(), (0, 0), size, must_not_paint);
+        let refused = surface.draw(window.raw(), (0, 0), size, 255, must_not_paint);
         assert_eq!(refused.unwrap_err().code(), E_INVALIDARG, "{size:?}");
     }
     assert_eq!(window.place(), [10, 20, 30, 40]);
@@ -127,7 +128,7 @@ fn a_size_that_makes_no_sense_is_refused() {
 fn a_size_too_big_for_memory_is_an_error() {
     let (surface, window) = (LayeredSurface::new(96.0).unwrap(), Window::layered());
     let size = (i32::MAX as u32, i32::MAX as u32);
-    let failed = surface.draw(window.raw(), (0, 0), size, must_not_paint);
+    let failed = surface.draw(window.raw(), (0, 0), size, 255, must_not_paint);
     assert!(failed.unwrap_err().code().is_err());
 }
 
@@ -148,9 +149,26 @@ fn a_window_that_cannot_show_the_frame_is_an_error() {
         ("gone", gone),
         ("constant alpha", constant_alpha.raw()),
     ] {
-        let failed = surface.draw(hwnd, (0, 0), (10, 10), half_white);
+        let failed = surface.draw(hwnd, (0, 0), (10, 10), 255, half_white);
         let code = failed.expect_err(name).code();
         assert!(code.is_err(), "{name}: {code:?}");
+
+        let code = LayeredSurface::set_opacity(hwnd, 128)
+            .expect_err(name)
+            .code();
+        assert!(code.is_err(), "{name}: {code:?}");
+    }
+}
+
+#[test]
+fn fading_keeps_the_place_of_the_window() {
+    let (surface, window) = (LayeredSurface::new(96.0).unwrap(), Window::layered());
+    surface
+        .draw(window.raw(), (100, 200), (300, 50), 0, half_white)
+        .unwrap();
+    for opacity in [1, 128, 255, 0] {
+        assert_eq!(LayeredSurface::set_opacity(window.raw(), opacity), Ok(()));
+        assert_eq!(window.place(), [100, 200, 300, 50]);
     }
 }
 
