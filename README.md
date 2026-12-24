@@ -90,6 +90,39 @@ fn dim(hwnd: HWND) -> Result<()> {
 cargo run --example overlay
 ```
 
+### Text
+
+Parton has no text code of its own. Use [windows-text](https://crates.io/crates/windows-text) from Microsoft to lay out and measure text, and draw the layout on the frame:
+
+```rust
+use parton::Frame;
+use windows::Foundation::Numerics::Vector2;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, ID2D1Brush, ID2D1DCRenderTarget,
+};
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
+use windows_text::{TextFormat, TextLayout, Trimming, WordWrapping};
+
+/// One line that ends with "…" when it is wider than 120.
+fn label(frame: &Frame, text: &str, brush: &ID2D1Brush) {
+    let format = TextFormat::new("Segoe UI", 13.0)
+        .with_word_wrapping(WordWrapping::NoWrap)
+        .with_trimming(Trimming::Character);
+    let layout = TextLayout::new(text, &format, 120.0, 40.0);
+    let target: &ID2D1DCRenderTarget = frame.as_interface();
+    unsafe {
+        target.DrawTextLayout(
+            Vector2::new(16.0, 10.0),
+            layout.as_interface::<IDWriteTextLayout>(),
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+        );
+    }
+}
+```
+
+It uses the language of the user to choose between Chinese and Japanese glyphs. Call `with_locale` when the language of the text is known. It panics on a negative width, so clamp the width of a shrinking window at 0.
+
 ## Development
 
 Windows only, with Rust 1.85 or newer. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks that CI runs and the rules for the code, [docs/testing.md](docs/testing.md) what to try by hand, and [CHANGELOG.md](CHANGELOG.md) what changed.
