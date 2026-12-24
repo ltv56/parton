@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_INVALIDARG, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT};
@@ -99,13 +100,28 @@ impl Surface {
             // The target remembers the transform and antialiasing of the last frame.
             target.RestoreDrawingState(&self.default_state);
         }
+        let open = OpenFrame(&target);
         let painted = paint(&Frame { target: &target });
-        // Always ended: a target left open refuses every later frame.
-        match unsafe { target.EndDraw(None, None) } {
+        match open.end() {
             // Goes first: an error from `paint` may only be a result of the loss.
             Err(e) if is_lost(&e) => Err(e),
             ended => painted.and_then(|value| ended.map(|()| value)),
         }
+    }
+}
+
+/// Ends the frame even when painting panics: a target left open refuses every later frame.
+struct OpenFrame<'a>(&'a ID2D1DCRenderTarget);
+
+impl OpenFrame<'_> {
+    fn end(self) -> Result<()> {
+        unsafe { ManuallyDrop::new(self).0.EndDraw(None, None) }
+    }
+}
+
+impl Drop for OpenFrame<'_> {
+    fn drop(&mut self) {
+        let _ = unsafe { self.0.EndDraw(None, None) };
     }
 }
 

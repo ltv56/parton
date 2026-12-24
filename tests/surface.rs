@@ -1,6 +1,7 @@
 //! Draws into a memory bitmap and reads the pixels back, so no window or GPU is needed.
 
 use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::null_mut;
 
 use parton::{Frame, Surface};
@@ -375,4 +376,21 @@ fn a_clip_left_open_does_not_reach_the_next_frame() {
         })
         .unwrap();
     assert_eq!(bitmap.pixel(30, 30), BLUE);
+}
+
+#[test]
+fn a_panic_while_painting_does_not_break_the_next_frame() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(8, 8));
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        bitmap.draw(&surface, |_| -> Result<()> { panic!("on purpose") })
+    }));
+    assert!(panicked.is_err());
+
+    bitmap
+        .draw(&surface, |frame| {
+            clear(frame, BLUE);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(bitmap.pixel(4, 4), BLUE);
 }
