@@ -23,6 +23,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
 
+  # the rust-version in Cargo.toml
+  oldest-rust:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.85 --profile minimal
+      - run: cargo +1.85 check --locked
+
   test:
     runs-on: windows-latest
     timeout-minutes: 10
