@@ -13,21 +13,22 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE,
+    D2D1_TEXT_ANTIALIAS_MODE_DEFAULT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+    ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-    IDWriteTextLayout,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_RANGE,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{PCWSTR, Result, w};
 
-use crate::Surface;
 use crate::layered::Canvas;
+use crate::{LayeredSurface, Surface};
 
 /// The size of every drawing, in units of 1/96 inch.
 const WIDTH: f32 = 200.0;
@@ -61,7 +62,14 @@ fn an_ordinary_window_looks_as_drawn_by_hand() {
             })?;
             Ok(opaque(canvas.pixels()))
         },
-        |dpi, paint| Ok(opaque(by_hand(D2D1_ALPHA_MODE_IGNORE, dpi, paint)?)),
+        |dpi, paint| {
+            Ok(opaque(by_hand(
+                D2D1_ALPHA_MODE_IGNORE,
+                D2D1_TEXT_ANTIALIAS_MODE_DEFAULT,
+                dpi,
+                paint,
+            )?))
+        },
     );
 }
 
@@ -87,7 +95,44 @@ fn a_window_with_pictures_looks_as_drawn_by_hand() {
             })?;
             Ok(opaque(canvas.pixels()))
         },
-        |dpi, paint| Ok(opaque(by_hand(D2D1_ALPHA_MODE_PREMULTIPLIED, dpi, paint)?)),
+        |dpi, paint| {
+            Ok(opaque(by_hand(
+                D2D1_ALPHA_MODE_PREMULTIPLIED,
+                D2D1_TEXT_ANTIALIAS_MODE_DEFAULT,
+                dpi,
+                paint,
+            )?))
+        },
+    );
+}
+
+/// The apps ask for grayscale text here. `LayeredSurface` has it without asking.
+#[test]
+fn a_layered_window_looks_as_drawn_by_hand() {
+    let surface = LayeredSurface::new(96.0).unwrap();
+    compare(
+        &[
+            ("card", card),
+            ("coloured syllables", coloured_syllables),
+            ("icon button", icon_button),
+            ("italic text", italic_text),
+            ("scrolled text", scrolled_text),
+            ("shaded card", shaded_card),
+        ],
+        |dpi, paint| {
+            surface.set_dpi(dpi)?;
+            let canvas = canvas(dpi);
+            surface.paint(&canvas, |frame| paint(&Pen::new(frame.as_interface())?))?;
+            Ok(canvas.pixels())
+        },
+        |dpi, paint| {
+            by_hand(
+                D2D1_ALPHA_MODE_PREMULTIPLIED,
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+                dpi,
+                paint,
+            )
+        },
     );
 }
 
@@ -121,7 +166,12 @@ fn compare(
 }
 
 /// One frame the way the apps draw it, on a target of its own.
-fn by_hand(alpha: D2D1_ALPHA_MODE, dpi: f32, paint: Paint) -> Result<Vec<u32>> {
+fn by_hand(
+    alpha: D2D1_ALPHA_MODE,
+    text: D2D1_TEXT_ANTIALIAS_MODE,
+    dpi: f32,
+    paint: Paint,
+) -> Result<Vec<u32>> {
     let canvas = canvas(dpi);
     let (width, height) = pixel_size(dpi);
     let area = RECT {
@@ -142,6 +192,7 @@ fn by_hand(alpha: D2D1_ALPHA_MODE, dpi: f32, paint: Paint) -> Result<Vec<u32>> {
             dpiY: dpi,
             ..Default::default()
         })?;
+        target.SetTextAntialiasMode(text);
         target.BindDC(canvas.dc, &area)?;
         target.BeginDraw();
         paint(&Pen::new(&target)?)?;
@@ -288,6 +339,90 @@ fn clipped_text(pen: &Pen) -> Result<()> {
         pen.target.PopAxisAlignedClip();
     }
     Ok(())
+}
+
+const CARD: [f32; 4] = [0.5, 0.5, WIDTH - 0.5, HEIGHT - 0.5];
+
+fn card(pen: &Pen) -> Result<()> {
+    pen.round(CARD, 12.0, 0xF0121316)?;
+    pen.outline(CARD, 12.0, 0x1FFFFFFF)?;
+    let brush = pen.brush(0x14FFFFFF)?;
+    let end = |x| Vector2 { x, y: 40.0 };
+    unsafe {
+        pen.target
+            .DrawLine(end(14.0), end(WIDTH - 14.0), &brush, 1.0, None)
+    };
+    Ok(())
+}
+
+/// One text in which some parts have a brush of their own.
+fn coloured_syllables(pen: &Pen) -> Result<()> {
+    pen.round(CARD, 12.0, 0x8C292929)?;
+    let layout = pen.layout("xué xí 学习", &pen.format(w!("Consolas"), 18.0)?, WIDTH)?;
+    for (start, length, argb) in [(0, 3, 0xFF6FA8DC), (4, 2, 0xD9E06666)] {
+        let range = DWRITE_TEXT_RANGE {
+            startPosition: start,
+            length,
+        };
+        unsafe { layout.SetDrawingEffect(&pen.brush(argb)?, range)? };
+    }
+    pen.text(&layout, 14.0, 30.0, 0xFF8B8A86)
+}
+
+fn icon_button(pen: &Pen) -> Result<()> {
+    pen.round([20.0, 20.0, 60.0, 44.0], 6.0, 0x0DFFFFFF)?;
+    let speaker = pen.layout(
+        "\u{e767}",
+        &pen.format(w!("Segoe MDL2 Assets"), 12.0)?,
+        40.0,
+    )?;
+    pen.text(&speaker, 34.0, 26.0, 0xFFC4C2BC)
+}
+
+fn italic_text(pen: &Pen) -> Result<()> {
+    pen.round(CARD, 12.0, 0xF0121316)?;
+    let text = "đang tra nghĩa…";
+    let layout = pen.layout(text, &pen.format(w!("Georgia"), 16.0)?, WIDTH)?;
+    let all = DWRITE_TEXT_RANGE {
+        startPosition: 0,
+        length: text.encode_utf16().count() as u32,
+    };
+    unsafe { layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, all)? };
+    pen.text(&layout, 14.0, 30.0, 0xFFD4A66A)
+}
+
+/// Long text moved up behind a hard edge, with a scroll bar.
+fn scrolled_text(pen: &Pen) -> Result<()> {
+    pen.round(CARD, 12.0, 0xF0121316)?;
+    let text = "Một định nghĩa dài phải cuộn mới đọc hết. ".repeat(4);
+    let layout = pen.layout(&text, &pen.format(w!("Segoe UI"), 13.5)?, WIDTH - 28.0)?;
+    unsafe {
+        pen.target
+            .PushAxisAlignedClip(&rect([0.0, 20.3, WIDTH, 80.6]), D2D1_ANTIALIAS_MODE_ALIASED);
+        pen.text(&layout, 14.0, 20.3 - 11.7, 0xFFE6E4DE)?;
+        pen.target.PopAxisAlignedClip();
+    }
+    pen.fill([WIDTH - 7.0, 30.0, WIDTH - 4.0, 50.2], 0x40FFFFFF)
+}
+
+/// A card that waits for a click: a shade over everything, a hint over the shade.
+fn shaded_card(pen: &Pen) -> Result<()> {
+    pen.round(CARD, 12.0, 0xF0121316)?;
+    let format = pen.format(w!("Segoe UI"), 14.0)?;
+    pen.text(
+        &pen.layout("Từ vựng", &format, WIDTH)?,
+        14.0,
+        12.0,
+        0xFFE6E4DE,
+    )?;
+    pen.round(CARD, 12.0, 0x61121316)?;
+    pen.text(
+        &pen.layout("Bấm để tiếp tục", &format, WIDTH)?,
+        14.0,
+        60.0,
+        0xFFE6E4DE,
+    )?;
+    pen.outline(CARD, 12.0, 0x1FFFFFFF)
 }
 
 impl<'a> Pen<'a> {

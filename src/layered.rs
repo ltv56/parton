@@ -83,7 +83,11 @@ impl LayeredSurface {
         .map_err(failure)
     }
 
-    fn paint<R>(&self, canvas: &Canvas, mut paint: impl FnMut(&Frame) -> Result<R>) -> Result<R> {
+    pub(crate) fn paint<R>(
+        &self,
+        canvas: &Canvas,
+        mut paint: impl FnMut(&Frame) -> Result<R>,
+    ) -> Result<R> {
         let (width, height) = canvas.size;
         self.surface.draw(canvas.dc.0, width, height, |frame| {
             // The canvas is new, but a lost target may have left half a frame on it.
