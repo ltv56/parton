@@ -121,7 +121,9 @@ fn label(frame: &Frame, text: &str, brush: &ID2D1Brush) {
 }
 ```
 
-It uses the language of the user to choose between Chinese and Japanese glyphs. Call `with_locale` when the language of the text is known. It panics on a negative width, so clamp the width of a shrinking window at 0.
+It uses the language of the user to choose between Chinese and Japanese glyphs. Call `with_locale` when the language of the text is known.
+
+It panics instead of returning errors: on a negative width, so clamp the width of a shrinking window at 0, and when DirectWrite fails, for example on a Windows older than 10 version 1703. A panic in a window procedure ends the process.
 
 ## Development
 

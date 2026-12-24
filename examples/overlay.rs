@@ -66,6 +66,7 @@ enum Keep {
 
 struct App {
     surface: LayeredSurface,
+    /// Laying out text panics when DirectWrite fails, which ends the example.
     text: TextFormat,
     line: Cell<usize>,
     line_since: Cell<Instant>,

@@ -41,6 +41,7 @@ const LINES: [&str; 4] = [
 
 struct App {
     surface: Surface,
+    /// Laying out text panics when DirectWrite fails, which ends the example.
     text: TextFormat,
 }
 
