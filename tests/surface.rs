@@ -242,12 +242,16 @@ fn a_size_windows_cannot_hold_is_refused() {
 #[test]
 fn a_minimized_window_has_nothing_to_draw_but_is_no_error() {
     let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(4, 4));
-    let drawn = surface.draw(bitmap.dc.0, 0, 0, |frame| {
-        clear(frame, RED);
-        Ok(())
-    });
+    let paint = |rgb| {
+        move |frame: &Frame| {
+            clear(frame, rgb);
+            Ok(())
+        }
+    };
+    bitmap.draw(&surface, paint(BLUE)).unwrap();
+    let drawn = surface.draw(bitmap.dc.0, 0, 0, paint(RED));
     assert_eq!(drawn, Ok(()));
-    assert_eq!(bitmap.pixel(0, 0), 0);
+    assert_eq!(bitmap.pixel(0, 0), BLUE);
 }
 
 #[test]
