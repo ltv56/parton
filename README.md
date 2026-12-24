@@ -92,7 +92,7 @@ cargo run --example overlay
 
 ## Development
 
-Windows only. CI runs these on every pull request:
+Windows only. CI runs these on every pull request, and the tests on 32-bit Windows too:
 
 ```sh
 cargo fmt --check
