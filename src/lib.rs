@@ -2,7 +2,11 @@
 //!
 //! The app keeps its window, its message loop and the decision when to draw.
 
+#![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
+
 mod layered;
+#[cfg(test)]
+mod same_pixels;
 mod surface;
 
 pub use layered::LayeredSurface;

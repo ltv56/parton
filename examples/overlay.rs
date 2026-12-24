@@ -13,11 +13,7 @@ use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT, ID2D1DCRenderTarget,
 };
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextFormat, IDWriteTextLayout,
-};
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
@@ -35,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Error, Result, w};
+use windows_text::{TextFormat, TextLayout};
 
 const BAR: D2D1_COLOR_F = rgba(0x12, 0x13, 0x16, 0.8);
 const TEXT: D2D1_COLOR_F = rgba(0xE6, 0xE4, 0xDE, 1.0);
@@ -69,8 +66,8 @@ enum Keep {
 
 struct App {
     surface: LayeredSurface,
-    dwrite: IDWriteFactory,
-    text: IDWriteTextFormat,
+    /// Laying out text panics when DirectWrite fails, which ends the example.
+    text: TextFormat,
     line: Cell<usize>,
     line_since: Cell<Instant>,
     /// Where the bar was grabbed, while it is dragged. No new frame until it is dropped: another
@@ -93,23 +90,10 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
 
 impl App {
     fn new(dpi: f32) -> Result<Self> {
-        let (dwrite, text) = unsafe {
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let text = dwrite.CreateTextFormat(
-                w!("Segoe UI"),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                18.0,
-                w!(""),
-            )?;
-            (dwrite, text)
-        };
         Ok(Self {
             surface: LayeredSurface::new(dpi)?,
-            dwrite,
-            text,
+            // for the Chinese line, the other languages look the same
+            text: TextFormat::new("Segoe UI", 18.0).with_locale("zh-CN"),
             line: Cell::new(0),
             line_since: Cell::new(Instant::now()),
             grab: Cell::new(None),
@@ -129,15 +113,9 @@ impl App {
 
     /// Draws the current line on a bar that fits it.
     fn show(&self, hwnd: HWND, keep: Keep) -> Result<()> {
-        let line: Vec<u16> = LINES[self.line.get()].encode_utf16().collect();
-        let mut text = DWRITE_TEXT_METRICS::default();
-        let layout = unsafe {
-            let layout =
-                self.dwrite
-                    .CreateTextLayout(&line, &self.text, MAX_TEXT_WIDTH, f32::MAX)?;
-            layout.GetMetrics(&mut text)?;
-            layout
-        };
+        let line = LINES[self.line.get()];
+        let layout = TextLayout::new(line, &self.text, MAX_TEXT_WIDTH, f32::MAX);
+        let text = layout.metrics();
         let (width, height) = (text.width + 2.0 * PADDING, text.height + 2.0 * PADDING);
 
         let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
@@ -156,7 +134,7 @@ impl App {
     }
 }
 
-fn draw(frame: &Frame, layout: &IDWriteTextLayout, width: f32, height: f32) -> Result<()> {
+fn draw(frame: &Frame, layout: &TextLayout, width: f32, height: f32) -> Result<()> {
     let target: &ID2D1DCRenderTarget = frame.as_interface();
     let bar = D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
@@ -174,7 +152,7 @@ fn draw(frame: &Frame, layout: &IDWriteTextLayout, width: f32, height: f32) -> R
         brush.SetColor(&TEXT);
         target.DrawTextLayout(
             Vector2::new(PADDING, PADDING),
-            layout,
+            layout.as_interface::<IDWriteTextLayout>(),
             &brush,
             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
         );

@@ -67,6 +67,8 @@ impl LayeredSurface {
     /// Changes the opacity of the frame `hwnd` already shows, without drawing it again.
     pub fn set_opacity(hwnd: *mut c_void, opacity: u8) -> Result<()> {
         let blend = blend(opacity);
+        // SAFETY: `blend` outlives the call. `hwnd` is a handle, not a pointer: Windows looks it up
+        // and refuses a bad one.
         unsafe {
             UpdateLayeredWindow(
                 HWND(hwnd),
@@ -83,10 +85,15 @@ impl LayeredSurface {
         .map_err(failure)
     }
 
-    fn paint<R>(&self, canvas: &Canvas, mut paint: impl FnMut(&Frame) -> Result<R>) -> Result<R> {
+    pub(crate) fn paint<R>(
+        &self,
+        canvas: &Canvas,
+        mut paint: impl FnMut(&Frame) -> Result<R>,
+    ) -> Result<R> {
         let (width, height) = canvas.size;
         self.surface.draw(canvas.dc.0, width, height, |frame| {
             // The canvas is new, but a lost target may have left half a frame on it.
+            // SAFETY: no colour means transparent black.
             unsafe { frame.as_interface::<ID2D1DCRenderTarget>().Clear(None) };
             paint(frame)
         })
@@ -94,14 +101,14 @@ impl LayeredSurface {
 }
 
 /// A memory bitmap with an alpha channel, made for one frame.
-struct Canvas {
-    dc: HDC,
+pub(crate) struct Canvas {
+    pub(crate) dc: HDC,
     bitmap: HBITMAP,
     size: (u32, u32),
 }
 
 impl Canvas {
-    fn new(size: (u32, u32)) -> Result<Self> {
+    pub(crate) fn new(size: (u32, u32)) -> Result<Self> {
         let pixels = |side| match i32::try_from(side) {
             Ok(side) if side > 0 => Ok(side),
             _ => Err(Error::from(E_INVALIDARG)),
@@ -118,6 +125,8 @@ impl Canvas {
             },
             ..Default::default()
         };
+        // SAFETY: `info` is a plain 32-bit header, which has no colour table behind it, and it
+        // outlives the call. The address of the pixels is not kept.
         unsafe {
             let mut canvas = Self {
                 dc: CreateCompatibleDC(None),
@@ -142,6 +151,7 @@ impl Canvas {
             cy: self.size.1 as i32,
         };
         let blend = blend(opacity);
+        // SAFETY: every reference outlives the call, and the bitmap in `self.dc` is `size` big.
         unsafe {
             UpdateLayeredWindow(
                 hwnd,
@@ -161,6 +171,7 @@ impl Canvas {
 
 impl Drop for Canvas {
     fn drop(&mut self) {
+        // SAFETY: the canvas owns both, and nothing uses them after `drop`.
         unsafe {
             // The DC goes first: a bitmap can't be deleted while a DC holds it.
             let _ = DeleteDC(self.dc);
@@ -204,7 +215,7 @@ mod tests {
 
     impl Canvas {
         /// Every pixel as 0xAARRGGBB, top row first.
-        fn pixels(&self) -> Vec<u32> {
+        pub(crate) fn pixels(&self) -> Vec<u32> {
             let mut info = BITMAP::default();
             unsafe {
                 let size = size_of::<BITMAP>() as i32;
