@@ -40,16 +40,16 @@ impl Surface {
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         Ok(Self {
             default_state: unsafe { factory.CreateDrawingStateBlock(None, None)? },
-            target: RefCell::new(create_target(&factory, dpi)?),
+            target: RefCell::new(create_target(&factory)?),
             factory,
             dpi: Cell::new(dpi),
         })
     }
 
-    /// Call it when the window gets `WM_DPICHANGED`, then repaint. A refused DPI changes nothing.
+    /// Call it when the window gets `WM_DPICHANGED`, then repaint. It takes effect on the next
+    /// frame. A refused DPI changes nothing.
     pub fn set_dpi(&self, dpi: f32) -> Result<()> {
         check_dpi(dpi)?;
-        unsafe { self.target.borrow().SetDpi(dpi, dpi) };
         self.dpi.set(dpi);
         Ok(())
     }
@@ -78,7 +78,7 @@ impl Surface {
         };
         match self.draw_once(HDC(hdc), &area, &mut paint) {
             Err(e) if is_lost(&e) => {
-                let target = create_target(&self.factory, self.dpi.get())?;
+                let target = create_target(&self.factory)?;
                 self.target.replace(target);
                 self.draw_once(HDC(hdc), &area, &mut paint)
             }
@@ -96,6 +96,7 @@ impl Surface {
         let target = self.target.borrow().clone();
         unsafe {
             target.BindDC(hdc, area)?;
+            target.SetDpi(self.dpi.get(), self.dpi.get());
             target.BeginDraw();
             // The target remembers the transform and antialiasing of the last frame.
             target.RestoreDrawingState(&self.default_state);
@@ -125,15 +126,13 @@ impl Drop for OpenFrame<'_> {
     }
 }
 
-fn create_target(factory: &ID2D1Factory, dpi: f32) -> Result<ID2D1DCRenderTarget> {
+fn create_target(factory: &ID2D1Factory) -> Result<ID2D1DCRenderTarget> {
     let properties = D2D1_RENDER_TARGET_PROPERTIES {
         r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
             alphaMode: D2D1_ALPHA_MODE_IGNORE,
         },
-        dpiX: dpi,
-        dpiY: dpi,
         ..Default::default()
     };
     unsafe { factory.CreateDCRenderTarget(&properties) }

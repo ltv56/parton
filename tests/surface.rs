@@ -161,6 +161,21 @@ fn the_dpi_can_change_between_frames() {
 }
 
 #[test]
+fn a_dpi_set_while_painting_waits_for_the_next_frame() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(40, 40));
+    let paint = |frame: &Frame| {
+        clear(frame, RED);
+        surface.set_dpi(144.0)?;
+        fill(frame, [10.0, 10.0, 20.0, 20.0], BLUE)
+    };
+    bitmap.draw(&surface, paint).unwrap();
+    assert_eq!((bitmap.pixel(10, 10), bitmap.pixel(25, 25)), (BLUE, RED));
+
+    bitmap.draw(&surface, paint).unwrap();
+    assert_eq!((bitmap.pixel(10, 10), bitmap.pixel(25, 25)), (RED, BLUE));
+}
+
+#[test]
 fn a_failed_frame_does_not_break_the_next_one() {
     let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(8, 8));
     let failed: Result<()> = bitmap.draw(&surface, |frame| {
