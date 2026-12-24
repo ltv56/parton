@@ -18,4 +18,9 @@ windows = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
-windows = { version = "0.101", features = ["Win32_System_LibraryLoader"] }
+windows = { version = "0.101", features = [
+    "Win32_Graphics_DirectWrite",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
