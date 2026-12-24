@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::ops::Deref;
 
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_INVALIDARG, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -19,15 +20,16 @@ use windows_core::{Error, Interface, Result};
 ///
 /// The default Direct2D mode loads the graphics driver into the process, which costs far more
 /// memory than a small window needs.
-///
-/// Drop it before `main` returns. A surface still held by a thread local at that point crashes the
-/// process while it exits.
 pub struct Surface {
+    d2d: LeakOnExit<Direct2D>,
+    alpha: D2D1_ALPHA_MODE,
+    dpi: Cell<f32>,
+}
+
+struct Direct2D {
     factory: ID2D1Factory,
     default_state: ID2D1DrawingStateBlock,
     target: RefCell<ID2D1DCRenderTarget>,
-    alpha: D2D1_ALPHA_MODE,
-    dpi: Cell<f32>,
 }
 
 /// One frame being drawn. It ends when the paint closure returns.
@@ -45,10 +47,13 @@ impl Surface {
         check_dpi(dpi)?;
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
-        Ok(Self {
+        let d2d = Direct2D {
             default_state: unsafe { factory.CreateDrawingStateBlock(None, None)? },
             target: RefCell::new(create_target(&factory, alpha)?),
             factory,
+        };
+        Ok(Self {
+            d2d: LeakOnExit(ManuallyDrop::new(d2d)),
             alpha,
             dpi: Cell::new(dpi),
         })
@@ -86,8 +91,8 @@ impl Surface {
         };
         match self.draw_once(HDC(hdc), &area, &mut paint) {
             Err(e) if is_lost(&e) => {
-                let target = create_target(&self.factory, self.alpha)?;
-                self.target.replace(target);
+                let target = create_target(&self.d2d.factory, self.alpha)?;
+                self.d2d.target.replace(target);
                 self.draw_once(HDC(hdc), &area, &mut paint)
             }
             drawn => drawn,
@@ -101,13 +106,13 @@ impl Surface {
         paint: &mut impl FnMut(&Frame) -> Result<R>,
     ) -> Result<R> {
         // A clone, so `paint` may call back into this surface without a borrow panic.
-        let target = self.target.borrow().clone();
+        let target = self.d2d.target.borrow().clone();
         unsafe {
             target.BindDC(hdc, area)?;
             target.SetDpi(self.dpi.get(), self.dpi.get());
             target.BeginDraw();
             // The target remembers the transform and antialiasing of the last frame.
-            target.RestoreDrawingState(&self.default_state);
+            target.RestoreDrawingState(&self.d2d.default_state);
         }
         let open = OpenFrame(&target);
         let painted = paint(&Frame { target: &target });
@@ -115,6 +120,33 @@ impl Surface {
             // Goes first: an error from `paint` may only be a result of the loss.
             Err(e) if is_lost(&e) => Err(e),
             ended => painted.and_then(|value| ended.map(|()| value)),
+        }
+    }
+}
+
+/// Keeps its value alive when the process is exiting.
+///
+/// The thread locals of the main thread are dropped after Windows has stopped all other threads.
+/// Releasing Direct2D that late crashes the process, and Windows takes the memory back anyway.
+struct LeakOnExit<T>(ManuallyDrop<T>);
+
+impl<T> Deref for LeakOnExit<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> Drop for LeakOnExit<T> {
+    fn drop(&mut self) {
+        // documented, but in no SDK header, so the `windows` crate does not have it
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            safe fn RtlDllShutdownInProgress() -> u8;
+        }
+        if RtlDllShutdownInProgress() == 0 {
+            unsafe { ManuallyDrop::drop(&mut self.0) };
         }
     }
 }

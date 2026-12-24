@@ -21,8 +21,6 @@ use crate::{Frame, Surface};
 ///
 /// Windows refuses a window without that style, and one that used `SetLayeredWindowAttributes`: the
 /// app has to clear the style and set it again first.
-///
-/// Drop it before `main` returns, like [`Surface`].
 pub struct LayeredSurface {
     surface: Surface,
 }
