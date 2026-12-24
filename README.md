@@ -97,6 +97,7 @@ Windows only, with Rust 1.85 or newer. CI runs these on every pull request, and 
 ```sh
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
+cargo doc --no-deps --locked
 cargo test --locked
 ```
 
