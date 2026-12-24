@@ -73,7 +73,8 @@ struct App {
     text: IDWriteTextFormat,
     line: Cell<usize>,
     line_since: Cell<Instant>,
-    /// Where the bar was grabbed, while it is dragged.
+    /// Where the bar was grabbed, while it is dragged. No new frame until it is dropped: another
+    /// size would move this spot away from the mouse.
     grab: Cell<Option<(i32, i32)>>,
 }
 
@@ -255,11 +256,11 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_TIMER if wparam.0 == NEXT_LINE => {
-            if let Some(app) = app() {
+            if let Some(app) = app().filter(|app| app.grab.get().is_none()) {
                 app.next_line();
+                show(hwnd, Keep::Corner);
+                unsafe { SetTimer(Some(hwnd), FADE, FRAME_MS, None) };
             }
-            show(hwnd, Keep::Corner);
-            unsafe { SetTimer(Some(hwnd), FADE, FRAME_MS, None) };
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == FADE => {
@@ -273,7 +274,9 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         REDRAW => {
-            show(hwnd, Keep::Centre);
+            if app().is_some_and(|app| app.grab.get().is_none()) {
+                show(hwnd, Keep::Centre);
+            }
             LRESULT(0)
         }
         WM_DPICHANGED => {
@@ -307,6 +310,8 @@ unsafe extern "system" fn wnd_proc(
             if let Some(app) = app() {
                 app.grab.set(None);
             }
+            // the DPI may have changed on the way
+            let _ = unsafe { PostMessageW(Some(hwnd), REDRAW, WPARAM(0), LPARAM(0)) };
             LRESULT(0)
         }
         WM_RBUTTONUP => {
