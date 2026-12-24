@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 
 use parton::{Frame, Surface};
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_FAIL, E_INVALIDARG};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 use windows::Win32::Graphics::Gdi::{
@@ -55,7 +55,7 @@ impl Bitmap {
         }
     }
 
-    fn draw<R>(&self, surface: &Surface, paint: impl FnOnce(&Frame) -> Result<R>) -> Result<R> {
+    fn draw<R>(&self, surface: &Surface, paint: impl FnMut(&Frame) -> Result<R>) -> Result<R> {
         surface.draw(self.dc.0, self.width, self.height, paint)
     }
 
@@ -247,4 +247,72 @@ fn frames_are_drawn_on_the_cpu() {
     // one it falls back to this too, so only a machine with a GPU can catch a mistake here.
     let warp = unsafe { GetModuleHandleW(w!("d3d10warp.dll")) };
     assert!(warp.is_ok());
+}
+
+#[test]
+fn a_lost_target_is_rebuilt_and_the_frame_painted_again() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(40, 40));
+    surface.set_dpi(144.0).unwrap();
+    // kept alive, so a new target can't get the same address
+    let mut targets: Vec<ID2D1DCRenderTarget> = Vec::new();
+    let drawn = bitmap.draw(&surface, |frame| {
+        targets.push(frame.as_interface::<ID2D1DCRenderTarget>().clone());
+        clear(frame, RED);
+        if targets.len() == 1 {
+            return Err(Error::from(D2DERR_RECREATE_TARGET));
+        }
+        fill(frame, [10.0, 10.0, 20.0, 20.0], BLUE)
+    });
+
+    assert_eq!(drawn, Ok(()));
+    assert_eq!(targets.len(), 2);
+    assert_ne!(targets[0], targets[1]);
+    // the new target has the DPI of the old one
+    assert_eq!((bitmap.pixel(14, 15), bitmap.pixel(15, 15)), (RED, BLUE));
+
+    bitmap
+        .draw(&surface, |frame| {
+            targets.push(frame.as_interface::<ID2D1DCRenderTarget>().clone());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(targets[1], targets[2]);
+}
+
+#[test]
+fn a_target_lost_twice_in_a_row_is_an_error() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(4, 4));
+    let mut runs = 0;
+    let lost: Result<()> = bitmap.draw(&surface, |_| {
+        runs += 1;
+        Err(Error::from(D2DERR_RECREATE_TARGET))
+    });
+    assert_eq!(lost.unwrap_err().code(), D2DERR_RECREATE_TARGET);
+    assert_eq!(runs, 2);
+}
+
+#[test]
+fn any_other_error_is_not_painted_again() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(4, 4));
+    let mut runs = 0;
+    let failed: Result<()> = bitmap.draw(&surface, |_| {
+        runs += 1;
+        Err(Error::from(E_FAIL))
+    });
+    assert_eq!(failed.unwrap_err().code(), E_FAIL);
+    assert_eq!(runs, 1);
+}
+
+#[test]
+fn drawing_inside_a_frame_is_an_error_but_not_a_panic() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(4, 4));
+    let outer = bitmap.draw(&surface, |frame| {
+        clear(frame, BLUE);
+        surface.set_dpi(120.0)?;
+        let inner = bitmap.draw(&surface, |_| Ok(()));
+        assert!(inner.is_err());
+        Ok(())
+    });
+    assert_eq!(outer, Ok(()));
+    assert_eq!(bitmap.pixel(2, 2), BLUE);
 }
