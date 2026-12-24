@@ -2,8 +2,10 @@
 //!
 //! The app keeps its window, its message loop and the decision when to draw.
 
+mod layered;
 mod surface;
 
+pub use layered::LayeredSurface;
 pub use surface::{Frame, Surface};
 
 /// Compiles the code in the README.
