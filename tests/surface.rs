@@ -4,9 +4,13 @@ use std::ffi::c_void;
 use std::ptr::null_mut;
 
 use parton::{Frame, Surface};
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_FAIL, E_INVALIDARG};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
-use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_TEXT_ANTIALIAS_MODE_DEFAULT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DCRenderTarget,
+};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GdiFlush, HBITMAP, HDC, SelectObject,
@@ -315,4 +319,60 @@ fn drawing_inside_a_frame_is_an_error_but_not_a_panic() {
     });
     assert_eq!(outer, Ok(()));
     assert_eq!(bitmap.pixel(2, 2), BLUE);
+}
+
+#[test]
+fn a_frame_starts_with_a_clean_drawing_state() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(40, 40));
+    let failed: Result<()> = bitmap.draw(&surface, |frame| {
+        let target: &ID2D1DCRenderTarget = frame.as_interface();
+        unsafe {
+            target.SetTransform(&Matrix3x2::translation(20.0, 20.0));
+            target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        }
+        Err(Error::from(E_FAIL))
+    });
+    assert_eq!(failed.unwrap_err().code(), E_FAIL);
+
+    bitmap
+        .draw(&surface, |frame| {
+            let target: &ID2D1DCRenderTarget = frame.as_interface();
+            unsafe {
+                assert_eq!(target.GetAntialiasMode(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                assert_eq!(
+                    target.GetTextAntialiasMode(),
+                    D2D1_TEXT_ANTIALIAS_MODE_DEFAULT
+                );
+            }
+            clear(frame, RED);
+            fill(frame, [0.0, 0.0, 10.0, 10.0], BLUE)
+        })
+        .unwrap();
+    assert_eq!((bitmap.pixel(0, 0), bitmap.pixel(25, 25)), (BLUE, RED));
+}
+
+#[test]
+fn a_clip_left_open_does_not_reach_the_next_frame() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(40, 40));
+    let clipped = bitmap.draw(&surface, |frame| {
+        let target: &ID2D1DCRenderTarget = frame.as_interface();
+        let corner = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: 5.0,
+            bottom: 5.0,
+        };
+        unsafe { target.PushAxisAlignedClip(&corner, D2D1_ANTIALIAS_MODE_ALIASED) };
+        Ok(())
+    });
+    assert!(clipped.is_err());
+
+    bitmap
+        .draw(&surface, |frame| {
+            clear(frame, BLUE);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(bitmap.pixel(30, 30), BLUE);
 }

@@ -5,7 +5,8 @@ use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_INVALIDARG, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1CreateFactory, ID2D1DCRenderTarget,
+    ID2D1DrawingStateBlock, ID2D1Factory,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::HDC;
@@ -20,6 +21,7 @@ use windows_core::{Error, Interface, Result};
 /// process while it exits.
 pub struct Surface {
     factory: ID2D1Factory,
+    default_state: ID2D1DrawingStateBlock,
     target: RefCell<ID2D1DCRenderTarget>,
     dpi: Cell<f32>,
 }
@@ -36,6 +38,7 @@ impl Surface {
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         Ok(Self {
+            default_state: unsafe { factory.CreateDrawingStateBlock(None, None)? },
             target: RefCell::new(create_target(&factory, dpi)?),
             factory,
             dpi: Cell::new(dpi),
@@ -53,7 +56,8 @@ impl Surface {
     /// Draws one frame on `hdc`, an `HDC` such as the one `BeginPaint` returns.
     ///
     /// `width` and `height` are in pixels. `paint` draws in units of 1/96 inch. If it fails, its
-    /// error is returned and the surface can still draw the next frame.
+    /// error is returned and the surface can still draw the next frame. Every frame starts with the
+    /// default transform and antialiasing.
     ///
     /// When Windows asks for a new render target, the surface builds one and runs `paint` once
     /// more. Create brushes and bitmaps inside `paint`: they only work with the target of the
@@ -92,6 +96,8 @@ impl Surface {
         unsafe {
             target.BindDC(hdc, area)?;
             target.BeginDraw();
+            // The target remembers the transform and antialiasing of the last frame.
+            target.RestoreDrawingState(&self.default_state);
         }
         let painted = paint(&Frame { target: &target });
         // Always ended: a target left open refuses every later frame.
