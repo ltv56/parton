@@ -1,5 +1,6 @@
 //! Draws on hidden windows. Windows gives no way to read a layered window back, so the pixels are
-//! checked by the unit tests in `src/layered.rs`.
+//! checked by the unit tests in `src/layered.rs`, and the opacity by reading the screen:
+//! `cargo test --test layered -- --ignored`.
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -8,12 +9,15 @@ use parton::{Frame, LayeredSurface};
 use windows::Win32::Foundation::{COLORREF, E_FAIL, E_INVALIDARG, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetWindowRect, LWA_ALPHA, SetLayeredWindowAttributes,
-    WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetWindowRect, LWA_ALPHA, SW_SHOWNOACTIVATE,
+    SetLayeredWindowAttributes, ShowWindow, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Error, Result, w};
 
@@ -66,12 +70,16 @@ impl Drop for Window {
 }
 
 fn half_white(frame: &Frame) -> Result<()> {
+    clear(frame, 1.0, 0.5)
+}
+
+fn clear(frame: &Frame, grey: f32, alpha: f32) -> Result<()> {
     let target: &ID2D1DCRenderTarget = frame.as_interface();
     let color = D2D1_COLOR_F {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: 0.5,
+        r: grey,
+        g: grey,
+        b: grey,
+        a: alpha,
     };
     unsafe { target.Clear(Some(&color)) };
     Ok(())
@@ -180,4 +188,43 @@ fn a_dpi_that_makes_no_sense_is_refused() {
         let refused = LayeredSurface::new(96.0).unwrap().set_dpi(dpi);
         assert_eq!(refused.unwrap_err().code(), E_INVALIDARG, "{dpi}");
     }
+}
+
+#[test]
+#[ignore = "shows two small windows for a moment and reads the screen"]
+fn the_opacity_reaches_the_screen() {
+    let surface = LayeredSurface::new(96.0).unwrap();
+    let show = |window: &Window, opacity, grey| {
+        surface
+            .draw(window.raw(), (60, 60), (40, 40), opacity, |frame| {
+                clear(frame, grey, 1.0)
+            })
+            .unwrap();
+        let _ = unsafe { ShowWindow(window.0, SW_SHOWNOACTIVATE) };
+    };
+    // 0 to 255, in the middle of the windows
+    let on_screen = || unsafe {
+        // the first flush may wait for a frame that started before the change
+        DwmFlush().unwrap();
+        DwmFlush().unwrap();
+        let screen = GetDC(None);
+        let color = GetPixel(screen, 80, 80).0;
+        ReleaseDC(None, screen);
+        (color & 0xFF) as i32
+    };
+    let near = |want: i32| {
+        let seen = on_screen();
+        assert!((seen - want).abs() <= 2, "{seen}, want {want}");
+    };
+
+    let black = Window::new(WS_EX_LAYERED | WS_EX_TOPMOST);
+    show(&black, 255, 0.0);
+    near(0);
+    let white = Window::new(WS_EX_LAYERED | WS_EX_TOPMOST);
+    show(&white, 128, 1.0);
+    near(128);
+    LayeredSurface::set_opacity(white.raw(), 64).unwrap();
+    near(64);
+    LayeredSurface::set_opacity(white.raw(), 255).unwrap();
+    near(255);
 }

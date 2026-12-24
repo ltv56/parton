@@ -100,7 +100,11 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-The tests compare the pixels of memory bitmaps and use hidden windows, so nothing shows up on the screen and no GPU is needed.
+The tests compare the pixels of memory bitmaps and use hidden windows, so nothing shows up on the screen and no GPU is needed. One more test does read the screen. Run it by hand on an unlocked desktop:
+
+```sh
+cargo test --test layered -- --ignored
+```
 
 ## License
 
