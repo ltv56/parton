@@ -47,8 +47,7 @@ struct Pen<'a> {
 
 #[test]
 fn an_ordinary_window_looks_as_drawn_by_hand() {
-    let surface = Surface::new(96.0).unwrap();
-    compare::<Paint>(
+    compare::<Paint, _>(
         &[
             ("boxes", boxes),
             ("wrapped text", wrapped_text),
@@ -57,7 +56,8 @@ fn an_ordinary_window_looks_as_drawn_by_hand() {
             ("button", button),
             ("soft clip", soft_clip),
         ],
-        |dpi, paint| on_surface(&surface, dpi, paint),
+        Surface::new,
+        on_surface,
         |dpi, paint| {
             Ok(opaque(by_hand(
                 D2D1_ALPHA_MODE_IGNORE,
@@ -73,14 +73,14 @@ fn an_ordinary_window_looks_as_drawn_by_hand() {
 /// text, from ClearType to grayscale, so on a `Surface` it has to ask for grayscale itself.
 #[test]
 fn a_window_with_pictures_looks_as_drawn_by_hand() {
-    let surface = Surface::new(96.0).unwrap();
-    compare::<Paint>(
+    compare::<Paint, _>(
         &[
             ("blurred backdrop", blurred_backdrop),
             ("cropped picture", cropped_picture),
             ("clipped text", clipped_text),
         ],
-        |dpi, paint| {
+        Surface::new,
+        |surface, dpi, paint| {
             surface.set_dpi(dpi)?;
             let canvas = canvas(dpi);
             let (width, height) = pixel_size(dpi);
@@ -105,8 +105,7 @@ fn a_window_with_pictures_looks_as_drawn_by_hand() {
 /// The apps ask for grayscale text here. `LayeredSurface` has it without asking.
 #[test]
 fn a_layered_window_looks_as_drawn_by_hand() {
-    let surface = LayeredSurface::new(96.0).unwrap();
-    compare::<Paint>(
+    compare::<Paint, _>(
         &[
             ("card", card),
             ("coloured syllables", coloured_syllables),
@@ -115,7 +114,8 @@ fn a_layered_window_looks_as_drawn_by_hand() {
             ("scrolled text", scrolled_text),
             ("shaded card", shaded_card),
         ],
-        |dpi, paint| {
+        LayeredSurface::new,
+        |surface, dpi, paint| {
             surface.set_dpi(dpi)?;
             let canvas = canvas(dpi);
             surface.paint(&canvas, |frame| paint(&Pen::new(frame.as_interface())?))?;
@@ -136,15 +136,15 @@ fn a_layered_window_looks_as_drawn_by_hand() {
 /// second painter of every pair draws the same text with it.
 #[test]
 fn text_from_windows_text_looks_as_made_by_hand() {
-    let surface = Surface::new(96.0).unwrap();
-    compare::<(Paint, Paint)>(
+    compare::<(Paint, Paint), _>(
         &[
             ("wrapped text", (wrapped_text, wrapped_text_crate)),
             ("cut text", (cut_text, cut_text_crate)),
             ("button", (button, button_crate)),
             ("marked word", (marked_word, marked_word_crate)),
         ],
-        |dpi, (_, with_crate)| on_surface(&surface, dpi, with_crate),
+        Surface::new,
+        |surface, dpi, (_, with_crate)| on_surface(surface, dpi, with_crate),
         |dpi, (by_hand_paint, _)| {
             Ok(opaque(by_hand(
                 D2D1_ALPHA_MODE_IGNORE,
@@ -177,31 +177,55 @@ fn windows_text_measures_as_done_by_hand() {
     .unwrap();
 }
 
-/// Goes through all drawings at one DPI after the other. Parton has to use one surface for all of
-/// them, so anything a frame leaves behind shows up in the next one.
-fn compare<T: Copy>(
+/// Parton has to use one surface for all drawings at all DPIs, so anything a frame leaves behind
+/// shows up in the next one.
+///
+/// A Windows that has just started can change a few pixels of a letter after drawing it some times.
+/// A surface that lives on keeps the old letter, and one made by hand would too. So draw everything
+/// by hand before and after Parton, and start over with a new surface only when those two differ.
+fn compare<T: Copy, S>(
     drawings: &[(&str, T)],
-    parton: impl Fn(f32, T) -> Result<Vec<u32>>,
+    new_surface: impl Fn(f32) -> Result<S>,
+    parton: impl Fn(&S, f32, T) -> Result<Vec<u32>>,
     by_hand: impl Fn(f32, T) -> Result<Vec<u32>>,
 ) {
-    for dpi in [96.0, 120.0, 144.0, 192.0] {
-        for &(name, paint) in drawings {
-            let (seen, want) = (parton(dpi, paint).unwrap(), by_hand(dpi, paint).unwrap());
-            assert_eq!(seen.len(), want.len());
-            assert!(want.iter().any(|&p| p != want[0]), "{name}: nothing drawn");
+    let cases: Vec<(f32, &str, T)> = [96.0, 120.0, 144.0, 192.0]
+        .into_iter()
+        .flat_map(|dpi| {
+            drawings
+                .iter()
+                .map(move |&(name, paint)| (dpi, name, paint))
+        })
+        .collect();
+    let all_by_hand = || -> Vec<Vec<u32>> {
+        let draw = |&(dpi, _, paint): &(f32, &str, T)| by_hand(dpi, paint).unwrap();
+        cases.iter().map(draw).collect()
+    };
+    let (all_seen, all_wanted) = (0..5)
+        .find_map(|_| {
+            let wanted = all_by_hand();
+            let surface = new_surface(96.0).unwrap();
+            let draw = |&(dpi, _, paint): &(f32, &str, T)| parton(&surface, dpi, paint).unwrap();
+            let seen: Vec<Vec<u32>> = cases.iter().map(draw).collect();
+            (all_by_hand() == wanted).then_some((seen, wanted))
+        })
+        .expect("drawn by hand it never looks the same twice");
 
-            let wrong: Vec<usize> = (0..want.len()).filter(|&i| seen[i] != want[i]).collect();
-            if let Some(&first) = wrong.first() {
-                let width = pixel_size(dpi).0 as usize;
-                panic!(
-                    "{name} at {dpi} DPI: {} pixels differ, first at ({}, {}): {:08x}, want {:08x}",
-                    wrong.len(),
-                    first % width,
-                    first / width,
-                    seen[first],
-                    want[first],
-                );
-            }
+    for (&(dpi, name, _), (seen, want)) in cases.iter().zip(all_seen.iter().zip(&all_wanted)) {
+        assert_eq!(seen.len(), want.len());
+        assert!(want.iter().any(|&p| p != want[0]), "{name}: nothing drawn");
+
+        let wrong: Vec<usize> = (0..want.len()).filter(|&i| seen[i] != want[i]).collect();
+        if let Some(&first) = wrong.first() {
+            let width = pixel_size(dpi).0 as usize;
+            panic!(
+                "{name} at {dpi} DPI: {} pixels differ, first at ({}, {}): {:08x}, want {:08x}",
+                wrong.len(),
+                first % width,
+                first / width,
+                seen[first],
+                want[first],
+            );
         }
     }
 }
@@ -246,6 +270,8 @@ fn by_hand(
         target.SetTextAntialiasMode(text);
         target.BindDC(canvas.dc, &area)?;
         target.BeginDraw();
+        // GDI does not promise that a new bitmap is empty
+        target.Clear(None);
         paint(&Pen::new(&target)?)?;
         target.EndDraw(None, None)?;
     }
