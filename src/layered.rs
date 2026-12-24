@@ -94,14 +94,14 @@ impl LayeredSurface {
 }
 
 /// A memory bitmap with an alpha channel, made for one frame.
-struct Canvas {
-    dc: HDC,
+pub(crate) struct Canvas {
+    pub(crate) dc: HDC,
     bitmap: HBITMAP,
     size: (u32, u32),
 }
 
 impl Canvas {
-    fn new(size: (u32, u32)) -> Result<Self> {
+    pub(crate) fn new(size: (u32, u32)) -> Result<Self> {
         let pixels = |side| match i32::try_from(side) {
             Ok(side) if side > 0 => Ok(side),
             _ => Err(Error::from(E_INVALIDARG)),
@@ -204,7 +204,7 @@ mod tests {
 
     impl Canvas {
         /// Every pixel as 0xAARRGGBB, top row first.
-        fn pixels(&self) -> Vec<u32> {
+        pub(crate) fn pixels(&self) -> Vec<u32> {
             let mut info = BITMAP::default();
             unsafe {
                 let size = size_of::<BITMAP>() as i32;
