@@ -92,20 +92,7 @@ cargo run --example overlay
 
 ## Development
 
-Windows only, with Rust 1.85 or newer. CI runs these on every pull request, and the tests on 32-bit Windows too:
-
-```sh
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo doc --no-deps --locked
-cargo test --locked
-```
-
-The tests compare the pixels of memory bitmaps and use hidden windows, so nothing shows up on the screen and no GPU is needed. One more test does read the screen. Run it by hand on an unlocked desktop:
-
-```sh
-cargo test --test layered -- --ignored
-```
+Windows only, with Rust 1.85 or newer. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks that CI runs and the rules for the code, [docs/testing.md](docs/testing.md) what to try by hand, and [CHANGELOG.md](CHANGELOG.md) what changed.
 
 ## License
 
