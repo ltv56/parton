@@ -1,0 +1,160 @@
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_INVALIDARG, RECT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1CreateFactory, ID2D1DCRenderTarget,
+    ID2D1DrawingStateBlock, ID2D1Factory,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::HDC;
+use windows_core::{Error, Interface, Result};
+
+/// Draws opaque frames with Direct2D on the CPU.
+///
+/// The default Direct2D mode loads the graphics driver into the process, which costs far more
+/// memory than a small window needs.
+///
+/// Drop it before `main` returns. A surface still held by a thread local at that point crashes the
+/// process while it exits.
+pub struct Surface {
+    factory: ID2D1Factory,
+    default_state: ID2D1DrawingStateBlock,
+    target: RefCell<ID2D1DCRenderTarget>,
+    dpi: Cell<f32>,
+}
+
+/// One frame being drawn. It ends when the paint closure returns.
+pub struct Frame<'a> {
+    target: &'a ID2D1DCRenderTarget,
+}
+
+impl Surface {
+    /// `dpi` is the DPI of the window, 96 at 100% scaling.
+    pub fn new(dpi: f32) -> Result<Self> {
+        check_dpi(dpi)?;
+        let factory: ID2D1Factory =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        Ok(Self {
+            default_state: unsafe { factory.CreateDrawingStateBlock(None, None)? },
+            target: RefCell::new(create_target(&factory)?),
+            factory,
+            dpi: Cell::new(dpi),
+        })
+    }
+
+    /// Call it when the window gets `WM_DPICHANGED`, then repaint. It takes effect on the next
+    /// frame. A refused DPI changes nothing.
+    pub fn set_dpi(&self, dpi: f32) -> Result<()> {
+        check_dpi(dpi)?;
+        self.dpi.set(dpi);
+        Ok(())
+    }
+
+    /// Draws one frame on `hdc`, an `HDC` such as the one `BeginPaint` returns.
+    ///
+    /// `width` and `height` are in pixels. `paint` draws in units of 1/96 inch. If it fails, its
+    /// error is returned and the surface can still draw the next frame. Every frame starts with the
+    /// default transform and antialiasing.
+    ///
+    /// When Windows asks for a new render target, the surface builds one and runs `paint` once
+    /// more. Create brushes and bitmaps inside `paint`: they only work with the target of the
+    /// frame they were made in.
+    pub fn draw<R>(
+        &self,
+        hdc: *mut c_void,
+        width: u32,
+        height: u32,
+        mut paint: impl FnMut(&Frame) -> Result<R>,
+    ) -> Result<R> {
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: i32::try_from(width).map_err(|_| E_INVALIDARG)?,
+            bottom: i32::try_from(height).map_err(|_| E_INVALIDARG)?,
+        };
+        match self.draw_once(HDC(hdc), &area, &mut paint) {
+            Err(e) if is_lost(&e) => {
+                let target = create_target(&self.factory)?;
+                self.target.replace(target);
+                self.draw_once(HDC(hdc), &area, &mut paint)
+            }
+            drawn => drawn,
+        }
+    }
+
+    fn draw_once<R>(
+        &self,
+        hdc: HDC,
+        area: &RECT,
+        paint: &mut impl FnMut(&Frame) -> Result<R>,
+    ) -> Result<R> {
+        // A clone, so `paint` may call back into this surface without a borrow panic.
+        let target = self.target.borrow().clone();
+        unsafe {
+            target.BindDC(hdc, area)?;
+            target.SetDpi(self.dpi.get(), self.dpi.get());
+            target.BeginDraw();
+            // The target remembers the transform and antialiasing of the last frame.
+            target.RestoreDrawingState(&self.default_state);
+        }
+        let open = OpenFrame(&target);
+        let painted = paint(&Frame { target: &target });
+        match open.end() {
+            // Goes first: an error from `paint` may only be a result of the loss.
+            Err(e) if is_lost(&e) => Err(e),
+            ended => painted.and_then(|value| ended.map(|()| value)),
+        }
+    }
+}
+
+/// Ends the frame even when painting panics: a target left open refuses every later frame.
+struct OpenFrame<'a>(&'a ID2D1DCRenderTarget);
+
+impl OpenFrame<'_> {
+    fn end(self) -> Result<()> {
+        unsafe { ManuallyDrop::new(self).0.EndDraw(None, None) }
+    }
+}
+
+impl Drop for OpenFrame<'_> {
+    fn drop(&mut self) {
+        let _ = unsafe { self.0.EndDraw(None, None) };
+    }
+}
+
+fn create_target(factory: &ID2D1Factory) -> Result<ID2D1DCRenderTarget> {
+    let properties = D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+        },
+        ..Default::default()
+    };
+    unsafe { factory.CreateDCRenderTarget(&properties) }
+}
+
+fn is_lost(error: &Error) -> bool {
+    error.code() == D2DERR_RECREATE_TARGET
+}
+
+/// `SetDpi` reports no error: it turns 0 into 96, ignores a negative DPI and keeps infinity.
+fn check_dpi(dpi: f32) -> Result<()> {
+    if dpi.is_finite() && dpi > 0.0 {
+        Ok(())
+    } else {
+        Err(E_INVALIDARG.into())
+    }
+}
+
+impl Frame<'_> {
+    /// Borrows the render target as `ID2D1DCRenderTarget` from your own bindings, such as the
+    /// `windows` crate. Any other interface fails to build.
+    pub fn as_interface<T: Interface>(&self) -> &T {
+        self.target.as_interface()
+    }
+}
