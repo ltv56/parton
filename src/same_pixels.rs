@@ -19,13 +19,17 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_RANGE,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{PCWSTR, Result, w};
+use windows_text::{
+    FontWeight, ParagraphAlignment, TextAlignment, TextFormat, TextLayout, Trimming, WordWrapping,
+};
 
 use crate::layered::Canvas;
 use crate::{LayeredSurface, Surface};
@@ -44,7 +48,7 @@ struct Pen<'a> {
 #[test]
 fn an_ordinary_window_looks_as_drawn_by_hand() {
     let surface = Surface::new(96.0).unwrap();
-    compare(
+    compare::<Paint>(
         &[
             ("boxes", boxes),
             ("wrapped text", wrapped_text),
@@ -53,15 +57,7 @@ fn an_ordinary_window_looks_as_drawn_by_hand() {
             ("button", button),
             ("soft clip", soft_clip),
         ],
-        |dpi, paint| {
-            surface.set_dpi(dpi)?;
-            let canvas = canvas(dpi);
-            let (width, height) = pixel_size(dpi);
-            surface.draw(canvas.dc.0, width, height, |frame| {
-                paint(&Pen::new(frame.as_interface())?)
-            })?;
-            Ok(opaque(canvas.pixels()))
-        },
+        |dpi, paint| on_surface(&surface, dpi, paint),
         |dpi, paint| {
             Ok(opaque(by_hand(
                 D2D1_ALPHA_MODE_IGNORE,
@@ -78,7 +74,7 @@ fn an_ordinary_window_looks_as_drawn_by_hand() {
 #[test]
 fn a_window_with_pictures_looks_as_drawn_by_hand() {
     let surface = Surface::new(96.0).unwrap();
-    compare(
+    compare::<Paint>(
         &[
             ("blurred backdrop", blurred_backdrop),
             ("cropped picture", cropped_picture),
@@ -110,7 +106,7 @@ fn a_window_with_pictures_looks_as_drawn_by_hand() {
 #[test]
 fn a_layered_window_looks_as_drawn_by_hand() {
     let surface = LayeredSurface::new(96.0).unwrap();
-    compare(
+    compare::<Paint>(
         &[
             ("card", card),
             ("coloured syllables", coloured_syllables),
@@ -136,12 +132,57 @@ fn a_layered_window_looks_as_drawn_by_hand() {
     );
 }
 
+/// The apps make their own text formats and layouts. The `windows-text` crate can take that over: the
+/// second painter of every pair draws the same text with it.
+#[test]
+fn text_from_windows_text_looks_as_made_by_hand() {
+    let surface = Surface::new(96.0).unwrap();
+    compare::<(Paint, Paint)>(
+        &[
+            ("wrapped text", (wrapped_text, wrapped_text_crate)),
+            ("cut text", (cut_text, cut_text_crate)),
+            ("button", (button, button_crate)),
+            ("marked word", (marked_word, marked_word_crate)),
+        ],
+        |dpi, (_, with_crate)| on_surface(&surface, dpi, with_crate),
+        |dpi, (by_hand_paint, _)| {
+            Ok(opaque(by_hand(
+                D2D1_ALPHA_MODE_IGNORE,
+                D2D1_TEXT_ANTIALIAS_MODE_DEFAULT,
+                dpi,
+                by_hand_paint,
+            )?))
+        },
+    );
+}
+
+#[test]
+fn windows_text_measures_as_done_by_hand() {
+    let surface = Surface::new(96.0).unwrap();
+    on_surface(&surface, 96.0, |pen| {
+        let by_hand = pen.format(w!("Segoe UI"), 14.5)?;
+        let with_crate = format("Segoe UI", 14.5);
+        for text in ["", "ok  ", "Tiếng Việt, 学习 và 📚", &"dài ".repeat(40)] {
+            let mut want = DWRITE_TEXT_METRICS::default();
+            unsafe { pen.layout(text, &by_hand, 180.0)?.GetMetrics(&mut want)? };
+            let seen = TextLayout::new(text, &with_crate, 180.0, 1000.0).metrics();
+            assert_eq!(
+                (seen.width_including_trailing_whitespace, seen.height),
+                (want.widthIncludingTrailingWhitespace, want.height),
+                "{text:?}",
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// Goes through all drawings at one DPI after the other. Parton has to use one surface for all of
 /// them, so anything a frame leaves behind shows up in the next one.
-fn compare(
-    drawings: &[(&str, Paint)],
-    parton: impl Fn(f32, Paint) -> Result<Vec<u32>>,
-    by_hand: impl Fn(f32, Paint) -> Result<Vec<u32>>,
+fn compare<T: Copy>(
+    drawings: &[(&str, T)],
+    parton: impl Fn(f32, T) -> Result<Vec<u32>>,
+    by_hand: impl Fn(f32, T) -> Result<Vec<u32>>,
 ) {
     for dpi in [96.0, 120.0, 144.0, 192.0] {
         for &(name, paint) in drawings {
@@ -163,6 +204,16 @@ fn compare(
             }
         }
     }
+}
+
+fn on_surface(surface: &Surface, dpi: f32, paint: Paint) -> Result<Vec<u32>> {
+    surface.set_dpi(dpi)?;
+    let canvas = canvas(dpi);
+    let (width, height) = pixel_size(dpi);
+    surface.draw(canvas.dc.0, width, height, |frame| {
+        paint(&Pen::new(frame.as_interface())?)
+    })?;
+    Ok(opaque(canvas.pixels()))
 }
 
 /// One frame the way the apps draw it, on a target of its own.
@@ -224,18 +275,21 @@ fn boxes(pen: &Pen) -> Result<()> {
     pen.fill([190.0, 12.5, 193.0, 70.0], 0x40FFFFFF)
 }
 
+const SENTENCE: &str = "Nghĩa của từ: học tập, 学习 (xuéxí), được ngắt thành nhiều dòng.";
+const LABEL: &str = "A label that is too long for its row";
+const BUTTON: [f32; 4] = [30.0, 30.0, 170.0, 64.0];
+
 fn wrapped_text(pen: &Pen) -> Result<()> {
     pen.clear(0xFF16171A);
     let format = pen.format(w!("Segoe UI"), 14.5)?;
-    let text = "Nghĩa của từ: học tập, 学习 (xuéxí), được ngắt thành nhiều dòng.";
-    let layout = pen.layout(text, &format, WIDTH - 20.0)?;
+    let layout = pen.layout(SENTENCE, &format, WIDTH - 20.0)?;
     pen.text(&layout, 10.0, 6.5, 0xFFE6E4DE)
 }
 
 fn cut_text(pen: &Pen) -> Result<()> {
     pen.clear(0xFF16171A);
     let format = pen.one_line(w!("Segoe UI"), 13.0)?;
-    let layout = pen.layout("A label that is too long for its row", &format, 120.0)?;
+    let layout = pen.layout(LABEL, &format, 120.0)?;
     pen.text(&layout, 10.0, 20.0, 0xFFE6E4DE)
 }
 
@@ -248,8 +302,8 @@ fn emoji(pen: &Pen) -> Result<()> {
 
 fn button(pen: &Pen) -> Result<()> {
     pen.clear(0xFF16171A);
-    let [left, top, right, bottom] = [30.0, 30.0, 170.0, 64.0];
-    pen.round([left, top, right, bottom], 9.0, 0xFF8FB996)?;
+    let [left, top, right, bottom] = BUTTON;
+    pen.round(BUTTON, 9.0, 0xFF8FB996)?;
     let format = pen.format(w!("Segoe UI"), 13.5)?;
     unsafe {
         format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
@@ -258,6 +312,69 @@ fn button(pen: &Pen) -> Result<()> {
         layout.SetMaxHeight(bottom - top)?;
         pen.text(&layout, left, top, 0xFF16171A)
     }
+}
+
+/// One word of a sentence, bold and in a colour of its own.
+fn marked_word(pen: &Pen) -> Result<()> {
+    pen.clear(0xFF16171A);
+    let layout = pen.layout(&MARKED.concat(), &pen.format(w!("Segoe UI"), 14.0)?, 180.0)?;
+    unsafe { layout.SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, marked_range())? };
+    unsafe { layout.SetDrawingEffect(&pen.brush(0xFF8FB996)?, marked_range())? };
+    pen.text(&layout, 10.0, 20.0, 0xFFE6E4DE)
+}
+
+/// The word in the middle is the marked one. The emoji is there because it has another length in
+/// UTF-8 than in UTF-16.
+const MARKED: [&str; 3] = ["📚 Tôi đang ", "học tập", " mỗi ngày."];
+
+fn marked_range() -> DWRITE_TEXT_RANGE {
+    let length = |text: &str| text.encode_utf16().count() as u32;
+    DWRITE_TEXT_RANGE {
+        startPosition: length(MARKED[0]),
+        length: length(MARKED[1]),
+    }
+}
+
+/// The apps leave the language empty. The crate takes the one of the user, and on a Chinese Windows
+/// that picks other glyphs.
+fn format(font: &str, size: f32) -> TextFormat {
+    TextFormat::new(font, size).with_locale("")
+}
+
+fn wrapped_text_crate(pen: &Pen) -> Result<()> {
+    pen.clear(0xFF16171A);
+    let layout = TextLayout::new(SENTENCE, &format("Segoe UI", 14.5), WIDTH - 20.0, 1000.0);
+    pen.text(layout.as_interface(), 10.0, 6.5, 0xFFE6E4DE)
+}
+
+fn cut_text_crate(pen: &Pen) -> Result<()> {
+    pen.clear(0xFF16171A);
+    let format = format("Segoe UI", 13.0)
+        .with_word_wrapping(WordWrapping::NoWrap)
+        .with_trimming(Trimming::Character);
+    let layout = TextLayout::new(LABEL, &format, 120.0, 1000.0);
+    pen.text(layout.as_interface(), 10.0, 20.0, 0xFFE6E4DE)
+}
+
+fn button_crate(pen: &Pen) -> Result<()> {
+    pen.clear(0xFF16171A);
+    let [left, top, right, bottom] = BUTTON;
+    pen.round(BUTTON, 9.0, 0xFF8FB996)?;
+    let format = format("Segoe UI", 13.5)
+        .with_alignment(TextAlignment::Center)
+        .with_paragraph_alignment(ParagraphAlignment::Center);
+    let layout = TextLayout::new("Bắt đầu", &format, right - left, bottom - top);
+    pen.text(layout.as_interface(), left, top, 0xFF16171A)
+}
+
+fn marked_word_crate(pen: &Pen) -> Result<()> {
+    pen.clear(0xFF16171A);
+    let mut layout = TextLayout::new(&MARKED.concat(), &format("Segoe UI", 14.0), 180.0, 1000.0);
+    let start = MARKED[0].len();
+    layout.set_font_weight(start..start + MARKED[1].len(), FontWeight::SEMI_BOLD);
+    let raw: &IDWriteTextLayout = layout.as_interface();
+    unsafe { raw.SetDrawingEffect(&pen.brush(0xFF8FB996)?, marked_range())? };
+    pen.text(raw, 10.0, 20.0, 0xFFE6E4DE)
 }
 
 /// A scrolled list, cut in the middle of a pixel.

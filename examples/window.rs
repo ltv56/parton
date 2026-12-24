@@ -5,16 +5,13 @@
 use std::cell::RefCell;
 
 use parton::{Frame, Surface};
+use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT, ID2D1DCRenderTarget,
 };
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextFormat,
-};
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -29,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{Result, w};
+use windows_text::{TextFormat, TextLayout};
 
 const BACKGROUND: D2D1_COLOR_F = rgb(0x12, 0x13, 0x16);
 const CARD: D2D1_COLOR_F = rgb(0x20, 0x22, 0x27);
@@ -43,7 +41,8 @@ const LINES: [&str; 4] = [
 
 struct App {
     surface: Surface,
-    text: IDWriteTextFormat,
+    /// Laying out text panics when DirectWrite fails, which ends the example.
+    text: TextFormat,
 }
 
 thread_local! {
@@ -61,21 +60,9 @@ const fn rgb(r: u8, g: u8, b: u8) -> D2D1_COLOR_F {
 
 impl App {
     fn new(dpi: f32) -> Result<Self> {
-        let text = unsafe {
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            dwrite.CreateTextFormat(
-                w!("Segoe UI"),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                15.0,
-                w!(""),
-            )?
-        };
         Ok(Self {
             surface: Surface::new(dpi)?,
-            text,
+            text: TextFormat::new("Segoe UI", 15.0),
         })
     }
 
@@ -111,18 +98,13 @@ impl App {
                     &brush,
                 );
                 brush.SetColor(&TEXT);
-                target.DrawText(
-                    &line.encode_utf16().collect::<Vec<_>>(),
-                    &self.text,
-                    &D2D_RECT_F {
-                        left: card.left + 14.0,
-                        top: card.top + 10.0,
-                        right: (card.right - 14.0).max(card.left + 14.0),
-                        bottom: card.bottom,
-                    },
+                let room = (card.right - card.left - 28.0).max(0.0);
+                let layout = TextLayout::new(line, &self.text, room, 54.0);
+                target.DrawTextLayout(
+                    Vector2::new(card.left + 14.0, card.top + 10.0),
+                    layout.as_interface::<IDWriteTextLayout>(),
                     &brush,
                     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                    DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
         }
