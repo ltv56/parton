@@ -3,7 +3,9 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_INVALIDARG, RECT};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT,
+};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1CreateFactory, ID2D1DCRenderTarget,
@@ -24,6 +26,7 @@ pub struct Surface {
     factory: ID2D1Factory,
     default_state: ID2D1DrawingStateBlock,
     target: RefCell<ID2D1DCRenderTarget>,
+    alpha: D2D1_ALPHA_MODE,
     dpi: Cell<f32>,
 }
 
@@ -35,13 +38,18 @@ pub struct Frame<'a> {
 impl Surface {
     /// `dpi` is the DPI of the window, 96 at 100% scaling.
     pub fn new(dpi: f32) -> Result<Self> {
+        Self::with_alpha(dpi, D2D1_ALPHA_MODE_IGNORE)
+    }
+
+    pub(crate) fn with_alpha(dpi: f32, alpha: D2D1_ALPHA_MODE) -> Result<Self> {
         check_dpi(dpi)?;
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         Ok(Self {
             default_state: unsafe { factory.CreateDrawingStateBlock(None, None)? },
-            target: RefCell::new(create_target(&factory)?),
+            target: RefCell::new(create_target(&factory, alpha)?),
             factory,
+            alpha,
             dpi: Cell::new(dpi),
         })
     }
@@ -78,7 +86,7 @@ impl Surface {
         };
         match self.draw_once(HDC(hdc), &area, &mut paint) {
             Err(e) if is_lost(&e) => {
-                let target = create_target(&self.factory)?;
+                let target = create_target(&self.factory, self.alpha)?;
                 self.target.replace(target);
                 self.draw_once(HDC(hdc), &area, &mut paint)
             }
@@ -126,12 +134,12 @@ impl Drop for OpenFrame<'_> {
     }
 }
 
-fn create_target(factory: &ID2D1Factory) -> Result<ID2D1DCRenderTarget> {
+fn create_target(factory: &ID2D1Factory, alpha: D2D1_ALPHA_MODE) -> Result<ID2D1DCRenderTarget> {
     let properties = D2D1_RENDER_TARGET_PROPERTIES {
         r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+            alphaMode: alpha,
         },
         ..Default::default()
     };
