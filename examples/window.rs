@@ -224,7 +224,8 @@ fn main() -> Result<()> {
         let _ = ShowWindow(hwnd, SW_SHOW);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        // 0 is WM_QUIT and -1 an error, which as_bool() would take for a message
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
