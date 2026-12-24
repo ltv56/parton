@@ -3,6 +3,8 @@
 //! The app keeps its window, its message loop and the decision when to draw.
 
 mod layered;
+#[cfg(test)]
+mod same_pixels;
 mod surface;
 
 pub use layered::LayeredSurface;
