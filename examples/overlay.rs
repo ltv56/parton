@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{Result, w};
+use windows::core::{Error, Result, w};
 
 const BAR: D2D1_COLOR_F = rgba(0x12, 0x13, 0x16, 0.8);
 const TEXT: D2D1_COLOR_F = rgba(0xE6, 0xE4, 0xDE, 1.0);
@@ -219,9 +219,21 @@ fn app() -> Option<Rc<App>> {
     APP.with_borrow(Clone::clone)
 }
 
-fn show(hwnd: HWND, keep: Keep) {
-    if let Some(Err(e)) = app().map(|app| app.show(hwnd, keep)) {
-        eprintln!("drawing failed: {e}");
+/// Returns whether the new frame is on the screen.
+fn show(hwnd: HWND, keep: Keep) -> bool {
+    match app().map(|app| app.show(hwnd, keep)) {
+        Some(Ok(())) => true,
+        Some(Err(e)) => {
+            eprintln!("drawing failed: {e}");
+            false
+        }
+        None => false,
+    }
+}
+
+fn start_timer(hwnd: HWND, id: usize, ms: u32) {
+    if unsafe { SetTimer(Some(hwnd), id, ms, None) } == 0 {
+        eprintln!("timer {id} failed: {}", Error::from_thread());
     }
 }
 
@@ -258,8 +270,10 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER if wparam.0 == NEXT_LINE => {
             if let Some(app) = app().filter(|app| app.grab.get().is_none()) {
                 app.next_line();
-                show(hwnd, Keep::Corner);
-                unsafe { SetTimer(Some(hwnd), FADE, FRAME_MS, None) };
+                // after a failed draw the old line is still there, and must not fade again
+                if show(hwnd, Keep::Corner) {
+                    start_timer(hwnd, FADE, FRAME_MS);
+                }
             }
             LRESULT(0)
         }
@@ -357,8 +371,8 @@ fn main() -> Result<()> {
         APP.set(Some(Rc::new(App::new(GetDpiForWindow(hwnd) as f32)?)));
         show(hwnd, Keep::Corner);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        SetTimer(Some(hwnd), FADE, FRAME_MS, None);
-        SetTimer(Some(hwnd), NEXT_LINE, LINE_MS, None);
+        start_timer(hwnd, FADE, FRAME_MS);
+        start_timer(hwnd, NEXT_LINE, LINE_MS);
 
         let mut msg = MSG::default();
         // 0 is WM_QUIT and -1 an error, which as_bool() would take for a message
