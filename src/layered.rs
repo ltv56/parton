@@ -19,6 +19,9 @@ use crate::{Frame, Surface};
 /// `WM_PAINT`: Windows keeps the last frame, so draw only when something changes. Clicks fall
 /// through where the frame is fully transparent.
 ///
+/// Windows refuses a window without that style, and one that used `SetLayeredWindowAttributes`: the
+/// app has to clear the style and set it again first.
+///
 /// Drop it before `main` returns, like [`Surface`].
 pub struct LayeredSurface {
     surface: Surface,
