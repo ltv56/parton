@@ -34,6 +34,9 @@ impl LayeredSurface {
 
     /// Works as [`Surface::set_dpi`]. `WM_DPICHANGED` can arrive while [`draw`](Self::draw) is moving
     /// the window, so post yourself a message and draw again from there.
+    ///
+    /// Keep the centre of the window where it is when that frame has another size. Growing from an
+    /// edge can put most of the window back on the old monitor, which changes the DPI again, forever.
     pub fn set_dpi(&self, dpi: f32) -> Result<()> {
         self.surface.set_dpi(dpi)
     }

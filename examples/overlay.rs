@@ -59,6 +59,14 @@ const LINES: [&str; 4] = [
     "A longer line makes the bar grow to the left, and a line that is too long for it wraps.",
 ];
 
+/// What stays in place when the next frame has another size.
+enum Keep {
+    /// The bottom right corner.
+    Corner,
+    /// Used when the DPI changes, see `LayeredSurface::set_dpi`.
+    Centre,
+}
+
 struct App {
     surface: LayeredSurface,
     dwrite: IDWriteFactory,
@@ -119,7 +127,7 @@ impl App {
     }
 
     /// Draws the current line on a bar that fits it.
-    fn show(&self, hwnd: HWND) -> Result<()> {
+    fn show(&self, hwnd: HWND, keep: Keep) -> Result<()> {
         let line: Vec<u16> = LINES[self.line.get()].encode_utf16().collect();
         let mut text = DWRITE_TEXT_METRICS::default();
         let layout = unsafe {
@@ -132,11 +140,14 @@ impl App {
         let (width, height) = (text.width + 2.0 * PADDING, text.height + 2.0 * PADDING);
 
         let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
-        let size = ((width * scale).ceil(), (height * scale).ceil());
-        let (right, bottom) = corner(hwnd, (MARGIN * scale) as i32)?;
+        let size = (
+            (width * scale).ceil() as i32,
+            (height * scale).ceil() as i32,
+        );
+        let position = position(hwnd, size, (MARGIN * scale) as i32, keep)?;
         self.surface.draw(
             hwnd.0,
-            (right - size.0 as i32, bottom - size.1 as i32),
+            position,
             (size.0 as u32, size.1 as u32),
             self.opacity(),
             |frame| draw(frame, &layout, width, height),
@@ -170,14 +181,24 @@ fn draw(frame: &Frame, layout: &IDWriteTextLayout, width: f32, height: f32) -> R
     Ok(())
 }
 
-/// Where the bottom right corner of the bar goes: it stays, whatever the size of the next frame.
-fn corner(hwnd: HWND, margin: i32) -> Result<(i32, i32)> {
+/// Where a bar of this size goes. The first one goes to the bottom right of the monitor.
+fn position(
+    hwnd: HWND,
+    (width, height): (i32, i32),
+    margin: i32,
+    keep: Keep,
+) -> Result<(i32, i32)> {
     let mut bar = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut bar)? };
     if bar.right > bar.left {
-        return Ok((bar.right, bar.bottom));
+        return Ok(match keep {
+            Keep::Corner => (bar.right - width, bar.bottom - height),
+            Keep::Centre => (
+                (bar.left + bar.right - width) / 2,
+                (bar.top + bar.bottom - height) / 2,
+            ),
+        });
     }
-    // the first frame
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -186,7 +207,10 @@ fn corner(hwnd: HWND, margin: i32) -> Result<(i32, i32)> {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(monitor, &mut info).ok()?;
     }
-    Ok((info.rcWork.right - margin, info.rcWork.bottom - margin))
+    Ok((
+        info.rcWork.right - margin - width,
+        info.rcWork.bottom - margin - height,
+    ))
 }
 
 /// A clone, so nothing is borrowed while Windows calls back into `wnd_proc`.
@@ -194,8 +218,8 @@ fn app() -> Option<Rc<App>> {
     APP.with_borrow(Clone::clone)
 }
 
-fn show(hwnd: HWND) {
-    if let Some(Err(e)) = app().map(|app| app.show(hwnd)) {
+fn show(hwnd: HWND, keep: Keep) {
+    if let Some(Err(e)) = app().map(|app| app.show(hwnd, keep)) {
         eprintln!("drawing failed: {e}");
     }
 }
@@ -234,7 +258,7 @@ unsafe extern "system" fn wnd_proc(
             if let Some(app) = app() {
                 app.next_line();
             }
-            show(hwnd);
+            show(hwnd, Keep::Corner);
             unsafe { SetTimer(Some(hwnd), FADE, FRAME_MS, None) };
             LRESULT(0)
         }
@@ -249,7 +273,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         REDRAW => {
-            show(hwnd);
+            show(hwnd, Keep::Centre);
             LRESULT(0)
         }
         WM_DPICHANGED => {
@@ -326,7 +350,7 @@ fn main() -> Result<()> {
             None,
         )?;
         APP.set(Some(Rc::new(App::new(GetDpiForWindow(hwnd) as f32)?)));
-        show(hwnd);
+        show(hwnd, Keep::Corner);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), FADE, FRAME_MS, None);
         SetTimer(Some(hwnd), NEXT_LINE, LINE_MS, None);
