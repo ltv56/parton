@@ -1,0 +1,222 @@
+//! Draws into a memory bitmap and reads the pixels back, so no window or GPU is needed.
+
+use std::ffi::c_void;
+use std::ptr::null_mut;
+
+use parton::{Frame, Surface};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
+use windows::Win32::Graphics::Gdi::{
+    BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GdiFlush, HBITMAP, HDC, SelectObject,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::core::{Error, Result, w};
+
+const RED: u32 = 0xFF0000;
+const BLUE: u32 = 0x0000FF;
+
+struct Bitmap {
+    dc: HDC,
+    handle: HBITMAP,
+    bits: *const u32,
+    width: u32,
+    height: u32,
+}
+
+impl Bitmap {
+    fn new(width: u32, height: u32) -> Self {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                // negative: the first row is the top one
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = null_mut();
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let handle =
+                CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            SelectObject(dc, handle.into());
+            Self {
+                dc,
+                handle,
+                bits: bits.cast(),
+                width,
+                height,
+            }
+        }
+    }
+
+    fn draw<R>(&self, surface: &Surface, paint: impl FnOnce(&Frame) -> Result<R>) -> Result<R> {
+        surface.draw(self.dc.0, self.width, self.height, paint)
+    }
+
+    /// The colour as 0xRRGGBB.
+    fn pixel(&self, x: u32, y: u32) -> u32 {
+        assert!(x < self.width && y < self.height);
+        unsafe {
+            let _ = GdiFlush();
+            self.bits.add((y * self.width + x) as usize).read() & 0xFFFFFF
+        }
+    }
+}
+
+impl Drop for Bitmap {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.handle.into());
+        }
+    }
+}
+
+fn color(rgb: u32) -> D2D1_COLOR_F {
+    let part = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
+    D2D1_COLOR_F {
+        r: part(16),
+        g: part(8),
+        b: part(0),
+        a: 1.0,
+    }
+}
+
+fn clear(frame: &Frame, rgb: u32) {
+    let target: &ID2D1DCRenderTarget = frame.as_interface();
+    unsafe { target.Clear(Some(&color(rgb))) };
+}
+
+fn fill(frame: &Frame, [left, top, right, bottom]: [f32; 4], rgb: u32) -> Result<()> {
+    let target: &ID2D1DCRenderTarget = frame.as_interface();
+    let area = D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    unsafe {
+        let brush = target.CreateSolidColorBrush(&color(rgb), None)?;
+        target.FillRectangle(&area, &brush);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_frame_lands_on_the_bitmap() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(40, 30));
+    let drawn = bitmap.draw(&surface, |frame| {
+        clear(frame, RED);
+        fill(frame, [10.0, 5.0, 20.0, 15.0], BLUE)?;
+        Ok("drawn")
+    });
+
+    assert_eq!(drawn, Ok("drawn"));
+    assert_eq!(bitmap.pixel(0, 0), RED);
+    assert_eq!(bitmap.pixel(39, 29), RED);
+    assert_eq!((bitmap.pixel(9, 5), bitmap.pixel(10, 5)), (RED, BLUE));
+    assert_eq!((bitmap.pixel(19, 14), bitmap.pixel(20, 14)), (BLUE, RED));
+    assert_eq!((bitmap.pixel(10, 4), bitmap.pixel(10, 15)), (RED, RED));
+}
+
+#[test]
+fn sizes_are_scaled_by_the_dpi() {
+    let (surface, bitmap) = (Surface::new(144.0).unwrap(), Bitmap::new(40, 40));
+    bitmap
+        .draw(&surface, |frame| {
+            clear(frame, RED);
+            fill(frame, [10.0, 10.0, 20.0, 20.0], BLUE)
+        })
+        .unwrap();
+
+    assert_eq!((bitmap.pixel(14, 15), bitmap.pixel(15, 15)), (RED, BLUE));
+    assert_eq!((bitmap.pixel(29, 29), bitmap.pixel(30, 29)), (BLUE, RED));
+}
+
+#[test]
+fn a_failed_frame_does_not_break_the_next_one() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(8, 8));
+    let failed: Result<()> = bitmap.draw(&surface, |frame| {
+        clear(frame, RED);
+        Err(Error::from(E_FAIL))
+    });
+    assert_eq!(failed.unwrap_err().code(), E_FAIL);
+
+    bitmap
+        .draw(&surface, |frame| {
+            clear(frame, BLUE);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(bitmap.pixel(4, 4), BLUE);
+}
+
+#[test]
+fn one_surface_draws_bitmaps_of_different_sizes() {
+    let surface = Surface::new(96.0).unwrap();
+    for side in [4, 50, 7] {
+        let bitmap = Bitmap::new(side, side);
+        bitmap
+            .draw(&surface, |frame| {
+                clear(frame, BLUE);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(bitmap.pixel(side - 1, side - 1), BLUE);
+    }
+}
+
+#[test]
+fn a_dpi_that_makes_no_sense_is_refused() {
+    for dpi in [0.0, -96.0, f32::NAN, f32::INFINITY] {
+        let refused = Surface::new(dpi).err().map(|e| e.code());
+        assert_eq!(refused, Some(E_INVALIDARG), "{dpi}");
+    }
+}
+
+#[test]
+fn a_size_windows_cannot_hold_is_refused() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(4, 4));
+    for (width, height) in [(u32::MAX, 4), (4, u32::MAX)] {
+        let refused = surface.draw(bitmap.dc.0, width, height, |_| -> Result<()> {
+            panic!("must not paint")
+        });
+        assert_eq!(refused.unwrap_err().code(), E_INVALIDARG);
+    }
+}
+
+#[test]
+fn a_minimized_window_has_nothing_to_draw_but_is_no_error() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(4, 4));
+    let drawn = surface.draw(bitmap.dc.0, 0, 0, |frame| {
+        clear(frame, RED);
+        Ok(())
+    });
+    assert_eq!(drawn, Ok(()));
+    assert_eq!(bitmap.pixel(0, 0), 0);
+}
+
+#[test]
+fn a_bad_dc_is_an_error() {
+    let surface = Surface::new(96.0).unwrap();
+    let refused = surface.draw(null_mut(), 4, 4, |_| -> Result<()> {
+        panic!("must not paint")
+    });
+    assert_eq!(refused.unwrap_err().code(), E_INVALIDARG);
+}
+
+#[test]
+fn frames_are_drawn_on_the_cpu() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(4, 4));
+    bitmap.draw(&surface, |_| Ok(())).unwrap();
+    // The CPU rasterizer. With a GPU, the default mode loads the graphics driver instead; without
+    // one it falls back to this too, so only a machine with a GPU can catch a mistake here.
+    let warp = unsafe { GetModuleHandleW(w!("d3d10warp.dll")) };
+    assert!(warp.is_ok());
+}
