@@ -2,6 +2,8 @@
 name = "parton"
 version = "0.1.0"
 edition = "2024"
+# also in ci.yml
+rust-version = "1.85"
 description = "Lightweight Rust building blocks for native Windows apps"
 repository = "https://github.com/ltv56/parton"
 license = "MIT"

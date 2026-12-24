@@ -92,11 +92,12 @@ cargo run --example overlay
 
 ## Development
 
-Windows only. CI runs these on every pull request:
+Windows only, with Rust 1.85 or newer. CI runs these on every pull request, and the tests on 32-bit Windows too:
 
 ```sh
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
+cargo doc --no-deps --locked
 cargo test --locked
 ```
 
