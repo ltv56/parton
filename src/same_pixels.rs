@@ -2,22 +2,26 @@
 //! hand the way those apps do it. All pixels must match. No picture is stored, so the fonts of the
 //! machine don't matter.
 
-use windows::Foundation::Numerics::Vector2;
+use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+    D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1DCRenderTarget,
-    ID2D1Factory, ID2D1SolidColorBrush,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{PCWSTR, Result, w};
@@ -58,6 +62,32 @@ fn an_ordinary_window_looks_as_drawn_by_hand() {
             Ok(opaque(canvas.pixels()))
         },
         |dpi, paint| Ok(opaque(by_hand(D2D1_ALPHA_MODE_IGNORE, dpi, paint)?)),
+    );
+}
+
+/// The app that draws pictures sets up an ordinary window for transparency. That only changes its
+/// text, from ClearType to grayscale, so on a `Surface` it has to ask for grayscale itself.
+#[test]
+fn a_window_with_pictures_looks_as_drawn_by_hand() {
+    let surface = Surface::new(96.0).unwrap();
+    compare(
+        &[
+            ("blurred backdrop", blurred_backdrop),
+            ("cropped picture", cropped_picture),
+            ("clipped text", clipped_text),
+        ],
+        |dpi, paint| {
+            surface.set_dpi(dpi)?;
+            let canvas = canvas(dpi);
+            let (width, height) = pixel_size(dpi);
+            surface.draw(canvas.dc.0, width, height, |frame| {
+                let target: &ID2D1DCRenderTarget = frame.as_interface();
+                unsafe { target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
+                paint(&Pen::new(target)?)
+            })?;
+            Ok(opaque(canvas.pixels()))
+        },
+        |dpi, paint| Ok(opaque(by_hand(D2D1_ALPHA_MODE_PREMULTIPLIED, dpi, paint)?)),
     );
 }
 
@@ -198,6 +228,68 @@ fn soft_clip(pen: &Pen) -> Result<()> {
     Ok(())
 }
 
+/// A few pixels stretched over the window, under a dark shade.
+fn blurred_backdrop(pen: &Pen) -> Result<()> {
+    pen.clear(0xFF16171A);
+    let patches = pen.picture(3, 3)?;
+    unsafe {
+        pen.target.DrawBitmap(
+            &patches,
+            Some(&rect([0.0, 0.0, WIDTH, HEIGHT])),
+            1.0,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            // from the middle of the outer pixels, so the edges do not fade out
+            Some(&rect([0.5, 0.5, 2.5, 2.5])),
+        )
+    };
+    pen.fill([0.0, 0.0, WIDTH, HEIGHT], 0x99101114)
+}
+
+/// The middle of a wide picture, with round corners.
+fn cropped_picture(pen: &Pen) -> Result<()> {
+    pen.clear(0xFF16171A);
+    let picture = pen.picture(24, 16)?;
+    let scale = 56.0 / 16.0;
+    unsafe {
+        let brush = pen.target.CreateBitmapBrush(&picture, None, None)?;
+        brush.SetTransform(&Matrix3x2 {
+            m11: scale,
+            m12: 0.0,
+            m21: 0.0,
+            m22: scale,
+            m31: 20.0 - 4.0 * scale,
+            m32: 20.0,
+        });
+        pen.target
+            .FillRoundedRectangle(&rounded([20.0, 20.0, 76.0, 76.0], 6.0), &brush);
+    }
+    Ok(())
+}
+
+fn clipped_text(pen: &Pen) -> Result<()> {
+    pen.clear(0xFF16171A);
+    let format = pen.one_line(w!("Segoe UI"), 16.0)?;
+    let brush = pen.brush(0xCCE6E4DE)?;
+    let text: Vec<u16> = "Một câu hát dài hơn cửa sổ".encode_utf16().collect();
+    // lower than the text, which must be cut
+    let area = rect([10.3, 20.0, 130.0, 34.5]);
+    unsafe {
+        format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        pen.target
+            .PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED);
+        pen.target.DrawText(
+            &text,
+            &format,
+            &area,
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+        pen.target.PopAxisAlignedClip();
+    }
+    Ok(())
+}
+
 impl<'a> Pen<'a> {
     fn new(target: &'a ID2D1DCRenderTarget) -> Result<Self> {
         let dwrite = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
@@ -234,6 +326,33 @@ impl<'a> Pen<'a> {
                 .DrawRoundedRectangle(&rounded(area, radius), &brush, 1.0, None)
         };
         Ok(())
+    }
+
+    /// A made-up picture in which no two pixels have the same colour.
+    fn picture(&self, width: u32, height: u32) -> Result<ID2D1Bitmap> {
+        let pixels: Vec<u32> = (0..width * height)
+            .map(|i| {
+                let (x, y) = (i % width, i / width);
+                let (red, green) = (x * 255 / (width - 1), y * 255 / (height - 1));
+                0xFF000000 | red << 16 | green << 8 | (255 - red)
+            })
+            .collect();
+        let properties = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        unsafe {
+            self.target.CreateBitmap(
+                D2D_SIZE_U { width, height },
+                Some(pixels.as_ptr().cast()),
+                width * 4,
+                &properties,
+            )
+        }
     }
 
     fn format(&self, font: PCWSTR, size: f32) -> Result<IDWriteTextFormat> {
