@@ -15,7 +15,7 @@ use windows_text::{FontWeight, TextFormat, TextLayout, Trimming, WordWrapping};
 use crate::accessibility::{CLICK, FOCUS};
 use crate::layout::{Control, Layout};
 use crate::shadow::{Shadows, scale};
-use crate::{Area, Button, Item, Label, Theme};
+use crate::{Area, Button, Item, Label, Switch, Theme, switch};
 
 const SIDE: f32 = 15.0;
 /// Wider than any screen, so a text stays on one line.
@@ -77,15 +77,17 @@ struct Shown<Id> {
     look: Look,
 }
 
-/// What the mouse does to a button.
+/// How a control is between two states.
 #[derive(Clone, Copy)]
-struct Look {
+pub(crate) struct Look {
     hovered: bool,
     pressed: bool,
     /// From 0 to 1.
     hover: Motion,
     /// From 0 to 1, and a bit past them.
-    press: Motion,
+    pub(crate) press: Motion,
+    /// The same, for what can be on.
+    pub(crate) on: Motion,
 }
 
 impl<Id: Clone + PartialEq> Ui<Id> {
@@ -169,13 +171,17 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let mut labels = before.iter().filter(|old| old.id().is_none());
         let shown = controls.into_iter().map(|control| {
             let old = match &control {
-                Control::Button(button) => before.iter().find(|old| old.id() == Some(&button.id)),
                 // They have no name, so the first one stays the first one.
                 Control::Label(_) => labels.next(),
+                _ => before.iter().find(|old| old.id() == control.id()),
             };
-            let (number, look) = old.map_or((self.next, Look::new()), |old| (old.number, old.look));
-            if old.is_none() {
-                self.next += 1;
+            let on = control.is_on();
+            let (number, mut look) =
+                old.map_or((self.next, Look::new(on)), |old| (old.number, old.look));
+            match old {
+                Some(old) if old.control.is_on() != on => look.turn(on, now),
+                Some(_) => {}
+                None => self.next += 1,
             }
             Shown {
                 text: lay_out(&control, &self.theme),
@@ -368,6 +374,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     }
                     shown.draw_button(button, target, &self.theme, focused, now)?;
                 }
+                Control::Switch(switch) => {
+                    let focused = self.focus_shown && self.focus.as_ref() == Some(&switch.id);
+                    let (area, theme) = (sharp(shown.area, target), &self.theme);
+                    let (look, shadows) = (&shown.look, &self.shadows);
+                    switch::draw(area, look, focused, target, theme, shadows, now)?;
+                }
                 Control::Label(label) => shown.draw_label(label, target, &self.theme)?,
             }
         }
@@ -406,12 +418,21 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 }
 
 impl Look {
-    fn new() -> Self {
+    fn new(on: bool) -> Self {
         Self {
             hovered: false,
             pressed: false,
             hover: Motion::new(0.0),
             press: Motion::new(0.0),
+            on: Motion::new(as_number(on)),
+        }
+    }
+
+    fn turn(&mut self, on: bool, now: Instant) {
+        if animations_enabled() {
+            self.on.swing_to(as_number(on), PRESS, now);
+        } else {
+            self.on = Motion::new(as_number(on));
         }
     }
 
@@ -438,16 +459,30 @@ impl Look {
     }
 
     fn is_moving(&self, now: Instant) -> bool {
-        self.hover.is_moving(now) || self.press.is_moving(now)
+        [&self.hover, &self.press, &self.on]
+            .iter()
+            .any(|motion| motion.is_moving(now))
+    }
+}
+
+impl<Id> Control<Id> {
+    /// None for what only tells something.
+    fn id(&self) -> Option<&Id> {
+        match self {
+            Control::Button(button) => Some(&button.id),
+            Control::Switch(switch) => Some(&switch.id),
+            Control::Label(_) => None,
+        }
+    }
+
+    fn is_on(&self) -> bool {
+        matches!(self, Control::Switch(Switch { on: true, .. }))
     }
 }
 
 impl<Id> Shown<Id> {
     fn id(&self) -> Option<&Id> {
-        match &self.control {
-            Control::Button(button) => Some(&button.id),
-            Control::Label(_) => None,
-        }
+        self.control.id()
     }
 
     /// How large it wants to be when it can be as wide as `room`. The width is a whole number, so the left
@@ -458,6 +493,7 @@ impl<Id> Shown<Id> {
                 let width = self.text.metrics().width.ceil() + 2.0 * SIDE;
                 return (width, theme.button_height);
             }
+            Control::Switch(_) => return switch::SIZE,
             Control::Label(label) => label,
         };
         let least = if label.one_line {
@@ -546,9 +582,7 @@ impl<Id> Shown<Id> {
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
             if focused {
-                brush.SetColor(&theme.focus.d2d());
-                let around = grown(&shape, FOCUS_GAP + FOCUS_WIDTH / 2.0);
-                target.DrawRoundedRectangle(&around, &brush, FOCUS_WIDTH, None);
+                draw_focus(&shape, theme, &brush, target);
             }
             target.SetTransform(&before);
         }
@@ -560,15 +594,16 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
     let (text, size, weight, one_line) = match control {
         Control::Button(button) => {
             let weight = if button.main { 600 } else { 500 };
-            (&button.text, theme.font_size, weight, true)
+            (button.text.as_str(), theme.font_size, weight, true)
         }
+        Control::Switch(_) => ("", theme.font_size, 400, true),
         Control::Label(label) => {
             let (size, weight) = if label.title {
                 (theme.title_size, 600)
             } else {
                 (theme.font_size, 400)
             };
-            (&label.text, size, weight, label.one_line)
+            (label.text.as_str(), size, weight, label.one_line)
         }
     };
     let mut format = TextFormat::new(&theme.font, size).with_weight(FontWeight(weight));
@@ -594,8 +629,23 @@ fn sharp(area: Area, target: &ID2D1DCRenderTarget) -> D2D_RECT_F {
     }
 }
 
+/// The line around the control that the keyboard is on.
+pub(crate) fn draw_focus(
+    shape: &D2D1_ROUNDED_RECT,
+    theme: &Theme,
+    brush: &ID2D1SolidColorBrush,
+    target: &ID2D1DCRenderTarget,
+) {
+    let around = grown(shape, FOCUS_GAP + FOCUS_WIDTH / 2.0);
+    // SAFETY: the shape and the colour outlive the calls, and the frame is open.
+    unsafe {
+        brush.SetColor(&theme.focus.d2d());
+        target.DrawRoundedRectangle(&around, brush, FOCUS_WIDTH, None);
+    }
+}
+
 /// On the inside of the shape.
-fn draw_border(
+pub(crate) fn draw_border(
     shape: &D2D1_ROUNDED_RECT,
     theme: &Theme,
     brush: &ID2D1SolidColorBrush,

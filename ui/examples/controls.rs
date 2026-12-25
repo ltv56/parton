@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
-use parton_ui::{Accessibility, Button, Group, Label, Theme, Ui};
+use parton_ui::{Accessibility, Button, Group, Label, Switch, Theme, Ui};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -42,7 +42,7 @@ const ASKED: u32 = WM_APP;
 enum Id {
     Save,
     Close,
-    Swap,
+    Dark,
 }
 
 struct App {
@@ -81,13 +81,13 @@ impl App {
         let look = Group::column()
             .gap(2.0)
             .fill()
-            .with(Label::new("Look"))
-            .with(Label::new("Light or dark, as you chose it in the settings of Windows").quiet());
-        let look = Group::row()
-            .card()
-            .gap(24.0)
-            .with(look)
-            .with(Button::new(Id::Swap, "Swap"));
+            .with(Label::new("Dark window"))
+            .with(Label::new("It starts with what you chose in the settings of Windows").quiet());
+        let look = Group::row().card().gap(24.0).with(look).with(Switch::new(
+            Id::Dark,
+            "Dark window",
+            self.ui.theme().is_dark(),
+        ));
         let content = Group::column()
             .padding(24.0)
             .gap(12.0)
@@ -138,6 +138,7 @@ fn follow_theme(hwnd: HWND) {
             (theme, false) => theme,
         };
         app.ui.set_theme(theme, Instant::now());
+        app.show();
         app.ui.theme().is_dark()
     });
     if let Some(dark) = dark {
@@ -172,7 +173,7 @@ fn clicked(hwnd: HWND, id: Id) {
                 app.show();
             });
         }
-        Id::Swap => {
+        Id::Dark => {
             with_app(|app| app.swapped = !app.swapped);
             follow_theme(hwnd);
         }

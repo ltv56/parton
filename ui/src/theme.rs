@@ -48,7 +48,12 @@ pub struct Theme {
     pub on_accent_hover: Color,
     /// Under the main button.
     pub main_shadows: Vec<Shadow>,
-    /// The edge of a button and of a card. See-through for none.
+    /// Behind the knob of a switch that is off, and the knob. When it is on, they have the colours of the
+    /// main button.
+    pub track: Color,
+    pub knob: Color,
+    pub knob_shadows: Vec<Shadow>,
+    /// The edge of buttons, cards and the like. See-through for none.
     pub border: Color,
     /// The line around the control that the keyboard is on.
     pub focus: Color,
@@ -145,6 +150,7 @@ impl Theme {
             accent_hover: Color::rgb(0x2553D6),
             on_accent_hover: Color::rgb(0xFFFFFF),
             main_shadows: glow(0x2F62F0),
+            track: Color::rgb(0xD3D2DA),
             focus: Color::rgb(0x17171B),
             ..Self::dark()
         }
@@ -167,6 +173,9 @@ impl Theme {
             accent_hover: system_color(COLOR_BTNFACE),
             on_accent_hover: system_color(COLOR_BTNTEXT),
             main_shadows: Vec::new(),
+            track: system_color(COLOR_BTNFACE),
+            knob: system_color(COLOR_BTNTEXT),
+            knob_shadows: Vec::new(),
             border: system_color(COLOR_BTNTEXT),
             focus: system_color(COLOR_WINDOWTEXT),
             ..Self::dark()
@@ -200,6 +209,13 @@ impl Theme {
             accent_hover: Color::rgb(0x7295F8),
             on_accent_hover: Color::rgb(0x0C0C10),
             main_shadows: glow(0x5A85F8),
+            track: Color::rgb(0x46464F),
+            knob: Color::rgb(0xFFFFFF),
+            knob_shadows: vec![Shadow {
+                color: Color::rgb(0).with_alpha(0.27),
+                down: 1.0,
+                blur: 4.0,
+            }],
             border: Color::NONE,
             focus: Color::rgb(0xF4F3F7),
             font: font(),

@@ -5,14 +5,15 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parton_ui::{Accessibility, Button, Group, Label, Theme, Ui};
+use parton_ui::{Accessibility, Button, Group, Label, Switch, Theme, Ui};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    TreeScope_Children, UIA_ButtonControlTypeId, UIA_InvokePatternId, UIA_TextControlTypeId,
+    IUIAutomationTogglePattern, ToggleState_On, TreeScope_Children, UIA_ButtonControlTypeId,
+    UIA_InvokePatternId, UIA_TextControlTypeId, UIA_TogglePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -64,7 +65,8 @@ unsafe extern "system" fn wnd_proc(
             with_app(|app| {
                 let saved = Group::row()
                     .with(Label::new("All is safe"))
-                    .with(Button::new("save", "Saved"));
+                    .with(Button::new("save", "Saved"))
+                    .with(Switch::new("backup", "Backup", true));
                 app.ui.show(saved, Instant::now());
             });
         }
@@ -227,12 +229,19 @@ fn a_screen_reader_hears_of_a_new_text_and_a_button_that_went_away() {
     assert!(soon(|| name(&save) == "Saved"));
     let found = controls(&client, &window);
     let names: Vec<_> = found.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["All is safe", "Saved"]);
+    assert_eq!(names, ["All is safe", "Saved", "Backup"]);
     let label = &found[0].1;
     unsafe {
         assert_eq!(label.CurrentControlType(), Ok(UIA_TextControlTypeId));
         assert!(!label.CurrentIsKeyboardFocusable().unwrap().as_bool());
+        let backup = &found[2].1;
+        let toggle: IUIAutomationTogglePattern =
+            backup.GetCurrentPatternAs(UIA_TogglePatternId).unwrap();
+        assert_eq!(toggle.CurrentToggleState(), Ok(ToggleState_On));
+        toggle.Toggle().unwrap();
     }
+    let clicked = window.clicked.recv_timeout(Duration::from_secs(5));
+    assert_eq!(clicked, Ok("backup"));
 }
 
 #[test]

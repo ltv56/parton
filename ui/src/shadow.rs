@@ -44,8 +44,8 @@ struct Mask {
     pixels: Vec<[u8; 4]>,
 }
 
-/// More shadows than this are not kept. A window has one or two.
-const KEPT: usize = 16;
+/// More shadows than this are not kept. A window has a few, and a knob that gets wider has one for each width.
+const KEPT: usize = 40;
 
 /// A part along one side: where it is in the mask, and where it goes.
 type Part = [(f32, f32); 2];

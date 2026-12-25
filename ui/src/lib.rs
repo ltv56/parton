@@ -9,6 +9,7 @@ mod button;
 mod label;
 mod layout;
 mod shadow;
+mod switch;
 mod theme;
 mod ui;
 
@@ -17,5 +18,6 @@ pub use button::Button;
 pub use label::Label;
 pub use layout::{Area, Group, Item};
 pub use shadow::Shadow;
+pub use switch::Switch;
 pub use theme::{Color, Theme};
 pub use ui::Ui;

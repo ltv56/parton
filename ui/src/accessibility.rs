@@ -2,7 +2,7 @@ use std::ffi::c_void;
 
 use accesskit::{
     Action, ActionHandler, ActionRequest, ActivationHandler, Affine, Node, NodeId, Rect, Role,
-    TreeId, TreeInfo, TreeUpdate,
+    Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use accesskit_windows::{Adapter, LRESULT, QueuedEvents};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -149,8 +149,12 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             Control::Button(button) => {
                 let mut node = Node::new(Role::Button);
                 node.set_label(button.text.as_str());
-                node.add_action(Action::Click);
-                node.add_action(Action::Focus);
+                node
+            }
+            Control::Switch(switch) => {
+                let mut node = Node::new(Role::Switch);
+                node.set_label(switch.name.as_str());
+                node.set_toggled(Toggled::from(switch.on));
                 node
             }
             Control::Label(label) => {
@@ -159,6 +163,10 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node
             }
         };
+        if !matches!(control, Control::Label(_)) {
+            node.add_action(Action::Click);
+            node.add_action(Action::Focus);
+        }
         node.set_bounds(Rect {
             x0: area.left.into(),
             y0: area.top.into(),

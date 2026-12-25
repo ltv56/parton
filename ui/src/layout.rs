@@ -1,7 +1,7 @@
 use taffy::prelude::*;
 use taffy::{LayoutInput, LayoutOutput};
 
-use crate::{Button, Label};
+use crate::{Button, Label, Switch};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -12,7 +12,7 @@ pub struct Area {
     pub bottom: f32,
 }
 
-/// Something to show: a [`Button`], a [`Label`] or a [`Group`].
+/// Something to show: a [`Button`], a [`Switch`], a [`Label`] or a [`Group`].
 pub struct Item<Id>(What<Id>);
 
 enum What<Id> {
@@ -22,6 +22,7 @@ enum What<Id> {
 
 pub(crate) enum Control<Id> {
     Button(Button<Id>),
+    Switch(Switch<Id>),
     Label(Label),
 }
 
@@ -130,6 +131,12 @@ impl<Id> Group<Id> {
 impl<Id> From<Button<Id>> for Item<Id> {
     fn from(button: Button<Id>) -> Self {
         Self(What::Control(Control::Button(button)))
+    }
+}
+
+impl<Id> From<Switch<Id>> for Item<Id> {
+    fn from(switch: Switch<Id>) -> Self {
+        Self(What::Control(Control::Switch(switch)))
     }
 }
 
@@ -247,8 +254,8 @@ fn node<Id>(
     let made = match item.0 {
         What::Control(control) => {
             let style = match &control {
-                Control::Button(_) => Style {
-                    // as wide as its text, also in a column
+                Control::Button(_) | Control::Switch(_) => Style {
+                    // as wide as it needs, also in a column
                     align_self: in_column.then_some(AlignSelf::START),
                     ..Default::default()
                 },
