@@ -92,7 +92,7 @@ cargo run --example overlay
 
 ### Effects
 
-`EffectSurface` is for a window with shapes that melt together, soft shadows and glows, which moves or changes all the time. The effect is a pixel shader of your own, and the CPU runs it. A graphics driver would take about 50 MB and a quarter of a second to start. Create the window with `WS_EX_NOREDIRECTIONBITMAP`.
+`EffectSurface` is for a window with shapes that melt together, soft shadows and glows, which moves or changes all the time. The effect is a pixel shader of your own, and the CPU runs it. A graphics driver would take about 50 MB and a quarter of a second to start. Create the window with `WS_EX_NOREDIRECTIONBITMAP`. For a picture that grows, `set_place` puts the next frame somewhere else in the window, and both show at the same moment.
 
 You tell Parton where each shape can be seen, and it runs the shader only there, and only for the shapes that are near. Shadows have no edges, so they run for one point in 2x2 pixels or fewer.
 
