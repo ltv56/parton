@@ -1249,6 +1249,8 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
         Control::Label(label) => {
             let (size, weight) = if label.title {
                 (theme.title_size, 600)
+            } else if label.small {
+                (theme.small_size, 400)
             } else {
                 (theme.font_size, 400)
             };
