@@ -184,9 +184,11 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node
             }
         };
-        if !matches!(control, Control::Label(_)) {
+        if control.is_enabled() {
             node.add_action(Action::Click);
             node.add_action(Action::Focus);
+        } else if !matches!(control, Control::Label(_)) {
+            node.set_disabled();
         }
         node.set_bounds(bounds(area));
         nodes.push((NodeId(number as u64), node));
@@ -197,6 +199,9 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
         let mut node = Node::new(Role::RadioGroup);
         node.set_label(track.name.as_str());
         node.set_bounds(bounds(track.area));
+        if !track.enabled {
+            node.set_disabled();
+        }
         let id = NodeId(track.number as u64);
         node.set_children(
             children

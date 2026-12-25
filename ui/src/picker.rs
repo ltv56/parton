@@ -27,6 +27,7 @@ pub struct Picker<Id> {
     pub(crate) name: String,
     pub(crate) chosen: Id,
     pub(crate) choices: Vec<(Id, String)>,
+    pub(crate) enabled: bool,
 }
 
 /// One of them.
@@ -34,6 +35,7 @@ pub(crate) struct Choice<Id> {
     pub(crate) id: Id,
     pub(crate) text: String,
     pub(crate) chosen: bool,
+    pub(crate) enabled: bool,
 }
 
 /// What is behind the choices of one picker.
@@ -41,6 +43,7 @@ pub(crate) struct Track {
     pub(crate) name: String,
     /// The numbers of its choices among all controls.
     pub(crate) choices: Range<usize>,
+    pub(crate) enabled: bool,
     /// None when the app chose something that is not there.
     pub(crate) chosen: Option<usize>,
     /// Stands for it outside of the app, and is not used again.
@@ -57,7 +60,14 @@ impl<Id> Picker<Id> {
             name: name.into(),
             chosen,
             choices: Vec::new(),
+            enabled: true,
         }
+    }
+
+    /// False when it can't be used now. It is there, but pale, and neither the mouse nor the keyboard reaches it.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     pub fn choice(mut self, id: Id, text: impl Into<String>) -> Self {
@@ -76,10 +86,7 @@ impl Track {
         canvas: &Canvas,
     ) -> Result<()> {
         let Canvas {
-            target,
-            theme,
-            shadows,
-            now,
+            target, theme, now, ..
         } = *canvas;
         let round = |rect, radius| D2D1_ROUNDED_RECT {
             rect,
@@ -90,6 +97,7 @@ impl Track {
         // SAFETY: the shapes and the colours outlive the calls, and the frame is open.
         unsafe {
             let brush = target.CreateSolidColorBrush(&theme.fill.d2d(), None)?;
+            brush.SetOpacity(canvas.opacity);
             target.FillRoundedRectangle(&track, &brush);
             draw_border(&track, theme, &brush, target);
             if self.chosen.is_some() {
@@ -104,9 +112,7 @@ impl Track {
                 let mut before = Matrix3x2::default();
                 target.GetTransform(&mut before);
                 target.SetTransform(&(Matrix3x2::translation(moved, 0.0) * before));
-                let drawn = theme.pill_shadows.iter().try_for_each(|shadow| {
-                    shadows.draw(target, still, theme.button_radius, *shadow)
-                });
+                let drawn = canvas.cast(still, theme.button_radius, &theme.pill_shadows);
                 target.SetTransform(&before);
                 drawn?;
                 brush.SetColor(&theme.pill.d2d());
@@ -151,6 +157,7 @@ pub(crate) fn draw_choice(
     // SAFETY: the colour and the text outlive the calls, and the frame is open.
     unsafe {
         let brush = target.CreateSolidColorBrush(&ink.d2d(), None)?;
+        brush.SetOpacity(canvas.opacity);
         target.DrawTextLayout(
             from,
             text.as_interface::<IDWriteTextLayout>(),

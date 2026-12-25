@@ -84,7 +84,7 @@ unsafe extern "system" fn wnd_proc(
                 let row = Group::row()
                     .with(Button::new("save", "Save"))
                     .with(picker)
-                    .with(Button::new("cancel", "Cancel"));
+                    .with(Button::new("cancel", "Cancel").enabled(false));
                 app.ui.show(row, Instant::now());
             });
         }
@@ -300,7 +300,10 @@ fn a_screen_reader_finds_the_choices_in_their_picker() {
     assert!(soon(
         || names(&controls(&client, &window)) == "Save Size Cancel"
     ));
-    let picker = controls(&client, &window).remove(1).1;
+    let all = controls(&client, &window);
+    let enabled = |at: usize| unsafe { all[at].1.CurrentIsEnabled().unwrap().as_bool() };
+    assert_eq!([0, 1, 2].map(enabled), [true, true, false]);
+    let picker = all[1].1.clone();
     let choices = inside(&client, &picker);
     assert_eq!(names(&choices), "Small Large");
     let item = |at: usize| -> IUIAutomationSelectionItemPattern {

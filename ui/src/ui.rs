@@ -17,7 +17,7 @@ use crate::accessibility::{CLICK, FOCUS};
 use crate::layout::{Control, Layout};
 use crate::picker::{self, Choice, Track};
 use crate::shadow::{Shadows, scale};
-use crate::{Area, Button, Checkbox, Item, Label, Switch, Theme, checkbox, switch};
+use crate::{Area, Button, Checkbox, Item, Label, Shadow, Switch, Theme, checkbox, switch};
 
 const SIDE: f32 = 15.0;
 /// Wider than any screen, so a text stays on one line.
@@ -33,6 +33,8 @@ const PRESS: Spring = Spring {
     damping: 25.0,
 };
 
+/// How much is left of the colours of something that can't be used now.
+const PALE: f32 = 0.42;
 /// How fast a button goes down when a key presses it. With `PRESS` it gets about as small as with the mouse.
 const TAP: f32 = 40.0;
 const BORDER: f32 = 1.0;
@@ -87,6 +89,19 @@ pub(crate) struct Canvas<'a> {
     pub(crate) theme: &'a Theme,
     pub(crate) shadows: &'a Shadows,
     pub(crate) now: Instant,
+    /// For all colours. Less than 1 for what can't be used now.
+    pub(crate) opacity: f32,
+}
+
+impl Canvas<'_> {
+    /// Something pale throws no shadow, it would be darker than the thing itself.
+    pub(crate) fn cast(&self, shape: D2D_RECT_F, radius: f32, all: &[Shadow]) -> Result<()> {
+        if self.opacity < 1.0 {
+            return Ok(());
+        }
+        let mut all = all.iter();
+        all.try_for_each(|shadow| self.shadows.draw(self.target, shape, radius, *shadow))
+    }
 }
 
 /// How a control is between two states.
@@ -240,8 +255,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
         }
         self.layout = Some(layout);
-        // One that went away can't be clicked when it comes back.
-        self.held = self.held.take().filter(|id| self.has(id));
+        // One that went away can't be clicked when it comes back. The focus stays on one that can't be used
+        // for a while, so the user does not lose their place.
+        self.held = self.held.take().filter(|id| {
+            let held = self.find(id);
+            held.is_some_and(|held| held.control.is_enabled())
+        });
         self.focus = self.focus.take().filter(|id| self.has(id));
         self.place(now);
     }
@@ -287,27 +306,26 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         // A picker counts as one, the arrow keys go through its choices.
         let is_stop = |at: &usize| match self.track_of(*at) {
             Some(track) => *at == track.choices.start + track.chosen.unwrap_or(0),
-            None => self.shown[*at].id().is_some(),
+            None => true,
         };
-        let stops: Vec<_> = (0..self.shown.len()).filter(is_stop).collect();
-        let count = stops.len();
-        if count == 0 {
-            return;
-        }
-        let at = self.focus_at().and_then(|focus| {
-            let track = self.track_of(focus);
-            stops.iter().position(|stop| match track {
-                Some(track) => track.choices.contains(stop),
-                None => *stop == focus,
-            })
+        let stops = (0..self.shown.len())
+            .filter(|at| self.shown[*at].control.is_enabled())
+            .filter(is_stop);
+        let here = self.focus_at().map(|focus| match self.track_of(focus) {
+            Some(track) => track.choices.clone(),
+            None => focus..focus + 1,
         });
-        let next = match (at, back) {
-            (Some(at), false) => (at + 1) % count,
-            (Some(at), true) => (at + count - 1) % count,
-            (None, false) => 0,
-            (None, true) => count - 1,
+        let stops: Vec<_> = stops.collect();
+        let next = match (here, back) {
+            (Some(here), false) => stops.iter().find(|stop| **stop >= here.end),
+            (Some(here), true) => stops.iter().rfind(|stop| **stop < here.start),
+            (None, _) => None,
         };
-        let next = self.shown[stops[next]].id().cloned();
+        let around = if back { stops.last() } else { stops.first() };
+        let Some(next) = next.or(around) else {
+            return;
+        };
+        let next = self.shown[*next].id().cloned();
         self.set_focus(next, true);
     }
 
@@ -318,7 +336,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let at = self.focus_at()?;
         let choices = self.track_of(at)?.choices.clone();
         let next = if back { at.checked_sub(1)? } else { at + 1 };
-        if !choices.contains(&next) {
+        if !choices.contains(&next) || !self.shown[next].control.is_enabled() {
             return None;
         }
         let next = self.shown[next].id().cloned();
@@ -343,6 +361,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// mouse is not clicked twice.
     pub fn press_focused(&mut self, now: Instant) -> Option<Id> {
         let id = self.focus.clone().filter(|_| self.held.is_none())?;
+        if !self.find(&id)?.control.is_enabled() {
+            return None;
+        }
         self.set_focus(Some(id.clone()), true);
         if animations_enabled()
             && let Some(shown) = self.shown.iter_mut().find(|shown| shown.id() == Some(&id))
@@ -357,7 +378,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// `lparam`. Returns the button that a screen reader clicked.
     pub fn asked(&mut self, wparam: usize, lparam: isize, now: Instant) -> Option<Id> {
         // Any program can send the message, so there may be no such button.
-        let shown = self.shown.iter().find(|shown| shown.number == wparam)?;
+        let mut shown = self.shown.iter();
+        let shown = shown.find(|shown| shown.number == wparam && shown.control.is_enabled())?;
         let id = shown.id()?.clone();
         match lparam {
             CLICK => {
@@ -422,7 +444,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     fn under_mouse(&self) -> Option<&Id> {
         let mouse = self.mouse?;
-        let mut over = self.shown.iter().filter(|shown| shown.area.contains(mouse));
+        let mut over = self
+            .shown
+            .iter()
+            .filter(|shown| shown.area.contains(mouse) && shown.control.is_enabled());
         over.find_map(Shown::id)
     }
 
@@ -456,6 +481,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             theme,
             shadows,
             now,
+            opacity: 1.0,
+        };
+        let pale = |enabled| Canvas {
+            opacity: if enabled { 1.0 } else { PALE },
+            ..canvas
         };
         let focus = self.focus_at().filter(|_| self.focus_shown);
         for track in self.tracks.iter().filter(|track| !track.choices.is_empty()) {
@@ -463,19 +493,18 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             let choices = self.shown[track.choices.clone()].iter();
             let choices: Vec<_> = choices.map(|shown| sharp(shown.area, target)).collect();
             let focused = focus.is_some_and(|focus| track.choices.contains(&focus));
-            track.draw(area, &choices, focused, &canvas)?;
+            track.draw(area, &choices, focused, &pale(track.enabled))?;
         }
         for (at, shown) in self.shown.iter().enumerate() {
             let focused = focus == Some(at);
             let (area, look) = (sharp(shown.area, target), &shown.look);
+            let canvas = pale(shown.control.is_enabled());
             match &shown.control {
                 Control::Button(button) => {
                     if button.main {
-                        for shadow in &theme.main_shadows {
-                            shadows.draw(target, area, theme.button_radius, *shadow)?;
-                        }
+                        canvas.cast(area, theme.button_radius, &theme.main_shadows)?;
                     }
-                    shown.draw_button(button, target, theme, focused, now)?;
+                    shown.draw_button(button, area, focused, &canvas)?;
                 }
                 Control::Switch(_) => {
                     switch::draw(area, look, focused, &canvas)?;
@@ -580,6 +609,17 @@ impl<Id> Control<Id> {
         }
     }
 
+    /// Whether the mouse and the keyboard reach it.
+    pub(crate) fn is_enabled(&self) -> bool {
+        match self {
+            Control::Button(button) => button.enabled,
+            Control::Switch(switch) => switch.enabled,
+            Control::Checkbox(checkbox) => checkbox.enabled,
+            Control::Choice(choice) => choice.enabled,
+            Control::Label(_) => false,
+        }
+    }
+
     fn is_on(&self) -> bool {
         match self {
             Control::Switch(Switch { on, .. }) => *on,
@@ -657,13 +697,14 @@ impl<Id> Shown<Id> {
     fn draw_button(
         &self,
         button: &Button<Id>,
-        target: &ID2D1DCRenderTarget,
-        theme: &Theme,
+        area: D2D_RECT_F,
         focused: bool,
-        now: Instant,
+        canvas: &Canvas,
     ) -> Result<()> {
+        let Canvas {
+            target, theme, now, ..
+        } = *canvas;
         let text = &self.text;
-        let area = sharp(self.area, target);
         let (fill, ink) = if button.main {
             (theme.accent, theme.on_accent)
         } else {
@@ -693,6 +734,7 @@ impl<Id> Shown<Id> {
             target.GetTransform(&mut before);
             target.SetTransform(&(Matrix3x2::scale_around(size, size, middle) * before));
             let brush = target.CreateSolidColorBrush(&fill.d2d(), None)?;
+            brush.SetOpacity(canvas.opacity);
             target.FillRoundedRectangle(&shape, &brush);
             draw_border(&shape, theme, &brush, target);
             brush.SetColor(&ink.d2d());

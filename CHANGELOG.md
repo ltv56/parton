@@ -14,10 +14,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `parton-shader` compiles such a shader in the build script of the app.
 - `FrameTimer` tells an app when to draw the next frame, without a thread.
 - `parton-ui`, a crate of its own for controls. It starts with a button, for the mouse
-  and the keyboard, in light, dark, and the contrast themes of Windows, and
-  screen readers can use it. `Group` puts controls in
-  rows and columns, and a `Label` next to a button goes on in the next line, or
-  ends in "…", so the button stays whole. A `Group` can be
-  on a card with a soft shadow. A `Switch` is on or off, and a
-  `Checkbox` has a text. In a `Picker` one of a few choices is chosen.
+  and the keyboard, in light, dark, and the contrast themes of Windows, and screen
+  readers can use it. `Group` puts controls in rows and columns, and a `Label` next to a
+  button goes on in the next line, or ends in "…", so the button stays whole. A `Group`
+  can be on a card with a soft shadow. A `Switch` is on or off, and a `Checkbox` has a
+  text. In a `Picker` one of a few choices is chosen. With `enabled(false)` they are
+  pale and out of reach.
 - Four examples: an ordinary window, an overlay, an effect, and controls.

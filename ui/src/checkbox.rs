@@ -33,6 +33,7 @@ pub struct Checkbox<Id> {
     pub(crate) id: Id,
     pub(crate) text: String,
     pub(crate) ticked: bool,
+    pub(crate) enabled: bool,
 }
 
 impl<Id> Checkbox<Id> {
@@ -43,7 +44,14 @@ impl<Id> Checkbox<Id> {
             id,
             text: text.into(),
             ticked,
+            enabled: true,
         }
+    }
+
+    /// False when it can't be used now. It is there, but pale, and neither the mouse nor the keyboard reaches it.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 }
 
@@ -79,6 +87,7 @@ pub(crate) fn draw(
     // SAFETY: the shapes, the colours and the text outlive the calls, and the frame is open.
     unsafe {
         let brush = target.CreateSolidColorBrush(&theme.on_window.d2d(), None)?;
+        brush.SetOpacity(canvas.opacity);
         target.DrawTextLayout(
             from,
             text.as_interface::<IDWriteTextLayout>(),
@@ -97,8 +106,11 @@ pub(crate) fn draw(
         target.SetTransform(&(Matrix3x2::scale_around(size, size, middle) * before));
         brush.SetColor(&theme.field.mix(theme.accent, mix).d2d());
         target.FillRoundedRectangle(&shape, &brush);
-        brush.SetColor(&theme.quiet.mix(theme.accent, mix).d2d());
-        target.DrawRoundedRectangle(&grown(&shape, -EDGE / 2.0), &brush, EDGE, None);
+        // At the end it has the colour of what is under it, and a pale one would be seen twice.
+        if mix < 1.0 {
+            brush.SetColor(&theme.quiet.mix(theme.accent, mix).d2d());
+            target.DrawRoundedRectangle(&grown(&shape, -EDGE / 2.0), &brush, EDGE, None);
+        }
         brush.SetColor(&theme.on_accent.d2d());
         let corner = |(x, y): (f32, f32)| Vector2::new(area.left + x, top + y);
         for (start, end) in tick(mix) {

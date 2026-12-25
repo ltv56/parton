@@ -160,6 +160,7 @@ fn tab_stops_once_and_the_arrows_choose() {
     assert_eq!(tab(&mut ui, true), Some(2));
 
     assert_eq!(ui.choose_next(false), Some(3));
+    assert!(ui.needs_frame());
     show(&mut ui, 3, now);
     assert_eq!(ui.choose_next(false), None);
     assert_eq!(ui.choose_next(true), Some(2));

@@ -319,6 +319,7 @@ fn node<Id: PartialEq>(
                     id,
                     text,
                     chosen: is_chosen,
+                    enabled: picker.enabled,
                 };
                 let style = Style {
                     flex_shrink: 0.0,
@@ -329,6 +330,7 @@ fn node<Id: PartialEq>(
             }
             found.tracks.push(Track {
                 name: picker.name,
+                enabled: picker.enabled,
                 choices: first..found.controls.len(),
                 chosen,
                 number: 0,

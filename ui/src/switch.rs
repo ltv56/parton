@@ -20,6 +20,7 @@ pub struct Switch<Id> {
     pub(crate) id: Id,
     pub(crate) name: String,
     pub(crate) on: bool,
+    pub(crate) enabled: bool,
 }
 
 impl<Id> Switch<Id> {
@@ -30,16 +31,20 @@ impl<Id> Switch<Id> {
             id,
             name: name.into(),
             on,
+            enabled: true,
         }
+    }
+
+    /// False when it can't be used now. It is there, but pale, and neither the mouse nor the keyboard reaches it.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 }
 
 pub(crate) fn draw(area: D2D_RECT_F, look: &Look, focused: bool, canvas: &Canvas) -> Result<()> {
     let Canvas {
-        target,
-        theme,
-        shadows,
-        now,
+        target, theme, now, ..
     } = *canvas;
     let round = |rect: D2D_RECT_F| {
         let radius = (rect.bottom - rect.top) / 2.0;
@@ -67,15 +72,13 @@ pub(crate) fn draw(area: D2D_RECT_F, look: &Look, focused: bool, canvas: &Canvas
     unsafe {
         let brush =
             target.CreateSolidColorBrush(&theme.track.mix(theme.accent, mix).d2d(), None)?;
+        brush.SetOpacity(canvas.opacity);
         target.FillRoundedRectangle(&track, &brush);
         draw_border(&track, theme, &brush, target);
         let mut before = Matrix3x2::default();
         target.GetTransform(&mut before);
         target.SetTransform(&(Matrix3x2::translation(moved, 0.0) * before));
-        let drawn = theme
-            .knob_shadows
-            .iter()
-            .try_for_each(|shadow| shadows.draw(target, knob.rect, knob.radiusX, *shadow));
+        let drawn = canvas.cast(knob.rect, knob.radiusX, &theme.knob_shadows);
         brush.SetColor(&theme.knob.mix(theme.on_accent, mix).d2d());
         target.FillRoundedRectangle(&knob, &brush);
         target.SetTransform(&before);
