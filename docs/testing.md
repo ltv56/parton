@@ -36,6 +36,29 @@ cargo run --example overlay
 - Drag it to a monitor with another scaling. After you let go it has the new size, with its centre in the same place.
 - Right-click it. It closes, the terminal shows no error, and the exit code is 0.
 
+## The effect
+
+These read the screen and its clock, so the desktop must be unlocked. The second needs Windows 11:
+
+```sh
+cargo test --test effect -- --ignored
+cargo test --lib -- --ignored
+```
+
+```sh
+cargo run --release -p effect-example
+```
+
+- A bar appears at the bottom of the main screen, with a soft shadow, and the window you were typing in keeps the focus.
+- Move the mouse over the bar. A knob comes up, follows the mouse and melts into the bar.
+- Click it a few times, fast. Drops fly up, melt together where they meet, and fall back. Nothing flickers.
+- A click right above the bar, or on its shadow, reaches the window below. So does a click on a drop.
+- Leave it alone. The process takes no CPU time.
+- Change the scaling in the settings of Windows. The bar gets the new size, and its edges and text stay sharp.
+- With "Animation effects" off, the knob jumps and there are no drops.
+- Lock the screen and unlock it while drops are flying. The bar is still there.
+- Right-click it. It closes, the terminal shows no error, and the exit code is 0.
+
 ## Memory
 
 A small window should stay near 10 MiB of private memory after a hundred frames, and no graphics driver should be loaded. Compare a release build before and after the change, on the same machine, at least three runs each.
