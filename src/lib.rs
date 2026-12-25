@@ -9,10 +9,12 @@ mod motion;
 #[cfg(test)]
 mod same_pixels;
 mod surface;
+mod system;
 
 pub use layered::LayeredSurface;
 pub use motion::Motion;
 pub use surface::{Frame, Surface};
+pub use system::animations_enabled;
 
 /// Compiles the code in the README.
 #[cfg(doctest)]
