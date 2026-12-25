@@ -65,6 +65,8 @@ pub struct Ui<Id> {
     focus: Option<Id>,
     /// Only after the user touched the keyboard: with the mouse, the ring is in the way.
     focus_shown: bool,
+    /// The keyboard is on this window, and not on another one.
+    active: bool,
     needs_frame: Cell<bool>,
     /// Goes up when there is something new to tell a screen reader.
     version: u64,
@@ -131,6 +133,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             held: None,
             focus: None,
             focus_shown: false,
+            active: true,
             needs_frame: Cell::new(true),
             version: 0,
             next: 1,
@@ -298,6 +301,17 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn mouse_lost(&mut self, now: Instant) {
         self.held = None;
         self.follow_mouse(now);
+    }
+
+    /// For `WM_SETFOCUS`, and with false for `WM_KILLFOCUS`. The line around the control that has the keyboard
+    /// is only there while keys go to this window.
+    pub fn set_active(&mut self, active: bool) {
+        if self.active != active {
+            self.active = active;
+            if self.focus_shown && self.focus.is_some() {
+                self.needs_frame.set(true);
+            }
+        }
     }
 
     /// For the Tab key, `back` when Shift is down. Goes to the next button, in the order of
@@ -487,7 +501,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             opacity: if enabled { 1.0 } else { PALE },
             ..canvas
         };
-        let focus = self.focus_at().filter(|_| self.focus_shown);
+        let focus = self.focus_at().filter(|_| self.focus_shown && self.active);
         for track in self.tracks.iter().filter(|track| !track.choices.is_empty()) {
             let area = sharp(track.area, target);
             let choices = self.shown[track.choices.clone()].iter();

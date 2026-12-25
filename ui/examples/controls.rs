@@ -29,9 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
     PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOZORDER,
     SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE,
+    WM_SYSCOLORCHANGE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{BOOL, Result, w};
 
@@ -317,6 +317,9 @@ unsafe extern "system" fn wnd_proc(
             if !key(hwnd, VIRTUAL_KEY(wparam.0 as u16), repeated) {
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
+        }
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            with_app(|app| app.ui.set_active(msg == WM_SETFOCUS));
         }
         WM_GETOBJECT => {
             let answer = with_app(|app| app.accessibility.answer(&app.ui, wparam.0, lparam.0));

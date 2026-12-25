@@ -199,3 +199,21 @@ fn one_or_no_choice_is_fine_too() {
     assert_eq!(ui.choose_next(false), None);
     assert_eq!(pill(&ui, now), under(&ui, 1));
 }
+
+#[test]
+fn the_line_is_only_there_in_the_window_the_user_types_in() {
+    let now = Instant::now();
+    let mut ui = shown(2, now);
+    ui.focus_next(false);
+    ui.focus_next(false);
+    let ring = |ui: &Ui<u32>| picture(ui, now).pixel(6, middle(ui, 1).1 as u32) == 0xF4F3F7;
+    assert!(ring(&ui));
+    ui.set_active(false);
+    assert!(ui.needs_frame());
+    assert!(!ring(&ui));
+    ui.set_active(false);
+    assert!(!ui.needs_frame());
+    ui.set_active(true);
+    assert!(ui.needs_frame());
+    assert!(ring(&ui));
+}
