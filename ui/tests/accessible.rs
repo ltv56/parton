@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Switch, Theme, Ui};
+use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Picker, Switch, Theme, Ui};
 use windows::Win32::Foundation::{GENERIC_ALL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -14,8 +14,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, HDESK, SetThreadDesktop};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
-    UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId, UIA_TextControlTypeId,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On,
+    TreeScope_Children, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
+    UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_TextControlTypeId,
     UIA_TogglePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -29,6 +30,7 @@ use windows::core::{HSTRING, w};
 const ASKED: u32 = WM_APP;
 const RENAME: u32 = WM_APP + 1;
 const TAB: u32 = WM_APP + 2;
+const PICK: u32 = WM_APP + 3;
 
 struct App {
     ui: Ui<&'static str>,
@@ -72,6 +74,18 @@ unsafe extern "system" fn wnd_proc(
                     .with(Switch::new("backup", "Backup", true))
                     .with(Checkbox::new("sound", "Sound", false));
                 app.ui.show(saved, Instant::now());
+            });
+        }
+        PICK => {
+            with_app(|app| {
+                let picker = Picker::new("Size", "large")
+                    .choice("small", "Small")
+                    .choice("large", "Large");
+                let row = Group::row()
+                    .with(Button::new("save", "Save"))
+                    .with(picker)
+                    .with(Button::new("cancel", "Cancel"));
+                app.ui.show(row, Instant::now());
             });
         }
         TAB => {
@@ -195,8 +209,15 @@ fn name(element: &IUIAutomationElement) -> String {
 
 /// The names of the controls in the window, and the controls.
 fn controls(client: &IUIAutomation, window: &Window) -> Vec<(String, IUIAutomationElement)> {
+    let root = unsafe { client.ElementFromHandle(window.hwnd()) };
+    inside(client, &root.unwrap())
+}
+
+fn inside(
+    client: &IUIAutomation,
+    root: &IUIAutomationElement,
+) -> Vec<(String, IUIAutomationElement)> {
     unsafe {
-        let root = client.ElementFromHandle(window.hwnd()).unwrap();
         let all = client.CreateTrueCondition().unwrap();
         let found = root.FindAll(TreeScope_Children, &all).unwrap();
         (0..found.Length().unwrap())
@@ -266,6 +287,42 @@ fn a_screen_reader_hears_of_a_new_text_and_a_button_that_went_away() {
     }
     let clicked = window.clicked.recv_timeout(Duration::from_secs(5));
     assert_eq!(clicked, Ok("backup"));
+}
+
+#[test]
+fn a_screen_reader_finds_the_choices_in_their_picker() {
+    let (window, client) = (Window::new(), automation());
+    window.post(PICK);
+    let names = |found: &[(String, IUIAutomationElement)]| {
+        let names: Vec<_> = found.iter().map(|(name, _)| name.as_str()).collect();
+        names.join(" ")
+    };
+    assert!(soon(
+        || names(&controls(&client, &window)) == "Save Size Cancel"
+    ));
+    let picker = controls(&client, &window).remove(1).1;
+    let choices = inside(&client, &picker);
+    assert_eq!(names(&choices), "Small Large");
+    let item = |at: usize| -> IUIAutomationSelectionItemPattern {
+        let choice = &choices[at].1;
+        unsafe {
+            assert_eq!(
+                choice.CurrentControlType(),
+                Ok(UIA_RadioButtonControlTypeId)
+            );
+            choice
+                .GetCurrentPatternAs(UIA_SelectionItemPatternId)
+                .unwrap()
+        }
+    };
+    let (small, large) = (item(0), item(1));
+    unsafe {
+        assert!(!small.CurrentIsSelected().unwrap().as_bool());
+        assert!(large.CurrentIsSelected().unwrap().as_bool());
+        small.Select().unwrap();
+    }
+    let clicked = window.clicked.recv_timeout(Duration::from_secs(5));
+    assert_eq!(clicked, Ok("small"));
 }
 
 #[test]

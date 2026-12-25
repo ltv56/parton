@@ -55,6 +55,10 @@ pub struct Theme {
     pub track: Color,
     pub knob: Color,
     pub knob_shadows: Vec<Shadow>,
+    /// On the choice that is chosen in a picker, and what is written on it.
+    pub pill: Color,
+    pub on_pill: Color,
+    pub pill_shadows: Vec<Shadow>,
     /// The edge of buttons, cards and the like. See-through for none.
     pub border: Color,
     /// The line around the control that the keyboard is on.
@@ -154,6 +158,13 @@ impl Theme {
             main_shadows: glow(0x2F62F0),
             field: Color::rgb(0xF3F2F5),
             track: Color::rgb(0xD3D2DA),
+            pill: Color::rgb(0xFFFFFF),
+            on_pill: Color::rgb(0x17171B),
+            pill_shadows: vec![Shadow {
+                color: Color::rgb(0).with_alpha(0.2),
+                down: 1.0,
+                blur: 3.0,
+            }],
             focus: Color::rgb(0x17171B),
             ..Self::dark()
         }
@@ -180,6 +191,9 @@ impl Theme {
             track: system_color(COLOR_BTNFACE),
             knob: system_color(COLOR_BTNTEXT),
             knob_shadows: Vec::new(),
+            pill: system_color(COLOR_HIGHLIGHT),
+            on_pill: system_color(COLOR_HIGHLIGHTTEXT),
+            pill_shadows: Vec::new(),
             border: system_color(COLOR_BTNTEXT),
             focus: system_color(COLOR_WINDOWTEXT),
             ..Self::dark()
@@ -220,6 +234,13 @@ impl Theme {
                 color: Color::rgb(0).with_alpha(0.27),
                 down: 1.0,
                 blur: 4.0,
+            }],
+            pill: Color::rgb(0x4A4A53),
+            on_pill: Color::rgb(0xFFFFFF),
+            pill_shadows: vec![Shadow {
+                color: Color::rgb(0).with_alpha(0.4),
+                down: 2.0,
+                blur: 6.0,
             }],
             border: Color::NONE,
             focus: Color::rgb(0xF4F3F7),

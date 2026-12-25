@@ -1,13 +1,9 @@
-use std::time::Instant;
-
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Direct2D::{D2D1_ROUNDED_RECT, ID2D1DCRenderTarget};
+use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::core::Result;
 
-use crate::Theme;
-use crate::shadow::Shadows;
-use crate::ui::{Look, draw_border, draw_focus};
+use crate::ui::{Canvas, Look, draw_border, draw_focus};
 
 pub(crate) const SIZE: (f32, f32) = (48.0, 28.0);
 /// Between the knob and the edge.
@@ -38,15 +34,13 @@ impl<Id> Switch<Id> {
     }
 }
 
-pub(crate) fn draw(
-    area: D2D_RECT_F,
-    look: &Look,
-    focused: bool,
-    target: &ID2D1DCRenderTarget,
-    theme: &Theme,
-    shadows: &Shadows,
-    now: Instant,
-) -> Result<()> {
+pub(crate) fn draw(area: D2D_RECT_F, look: &Look, focused: bool, canvas: &Canvas) -> Result<()> {
+    let Canvas {
+        target,
+        theme,
+        shadows,
+        now,
+    } = *canvas;
     let round = |rect: D2D_RECT_F| {
         let radius = (rect.bottom - rect.top) / 2.0;
         D2D1_ROUNDED_RECT {

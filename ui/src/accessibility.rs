@@ -10,8 +10,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::Ui;
 use crate::layout::Control;
+use crate::{Area, Ui};
 
 const WINDOW: NodeId = NodeId(0);
 pub(crate) const CLICK: isize = 0;
@@ -140,6 +140,15 @@ impl ActivationHandler for FirstTree {
     }
 }
 
+fn bounds(area: Area) -> Rect {
+    Rect {
+        x0: area.left.into(),
+        y0: area.top.into(),
+        x1: area.right.into(),
+        y1: area.bottom.into(),
+    }
+}
+
 fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
     let mut window = Node::new(Role::Window);
     window.set_transform(Affine::scale(f64::from(dpi) / 96.0));
@@ -163,6 +172,12 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node.set_toggled(Toggled::from(checkbox.ticked));
                 node
             }
+            Control::Choice(choice) => {
+                let mut node = Node::new(Role::RadioButton);
+                node.set_label(choice.text.as_str());
+                node.set_toggled(Toggled::from(choice.chosen));
+                node
+            }
             Control::Label(label) => {
                 let mut node = Node::new(Role::Label);
                 node.set_value(label.text.as_str());
@@ -173,15 +188,24 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             node.add_action(Action::Click);
             node.add_action(Action::Focus);
         }
-        node.set_bounds(Rect {
-            x0: area.left.into(),
-            y0: area.top.into(),
-            x1: area.right.into(),
-            y1: area.bottom.into(),
-        });
+        node.set_bounds(bounds(area));
         nodes.push((NodeId(number as u64), node));
     }
-    window.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    let mut children: Vec<_> = nodes.iter().map(|(id, _)| *id).collect();
+    // from the back, so the places of the others stay the same
+    for track in ui.tracks().iter().rev() {
+        let mut node = Node::new(Role::RadioGroup);
+        node.set_label(track.name.as_str());
+        node.set_bounds(bounds(track.area));
+        let id = NodeId(track.number as u64);
+        node.set_children(
+            children
+                .splice(track.choices.clone(), [id])
+                .collect::<Vec<_>>(),
+        );
+        nodes.push((id, node));
+    }
+    window.set_children(children);
     nodes.push((WINDOW, window));
     TreeUpdate {
         nodes,

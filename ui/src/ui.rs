@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Motion, Spring, animations_enabled};
@@ -14,6 +15,7 @@ use windows_text::{FontWeight, TextFormat, TextLayout, Trimming, WordWrapping};
 
 use crate::accessibility::{CLICK, FOCUS};
 use crate::layout::{Control, Layout};
+use crate::picker::{self, Choice, Track};
 use crate::shadow::{Shadows, scale};
 use crate::{Area, Button, Checkbox, Item, Label, Switch, Theme, checkbox, switch};
 
@@ -50,6 +52,7 @@ pub struct Ui<Id> {
     /// The size of the window.
     size: (f32, f32),
     cards: Vec<Area>,
+    tracks: Vec<Track>,
     shadows: Shadows,
     shown: Vec<Shown<Id>>,
     /// None when it is not over the window.
@@ -77,13 +80,22 @@ struct Shown<Id> {
     look: Look,
 }
 
+/// What every control needs to draw itself.
+#[derive(Clone, Copy)]
+pub(crate) struct Canvas<'a> {
+    pub(crate) target: &'a ID2D1DCRenderTarget,
+    pub(crate) theme: &'a Theme,
+    pub(crate) shadows: &'a Shadows,
+    pub(crate) now: Instant,
+}
+
 /// How a control is between two states.
 #[derive(Clone, Copy)]
 pub(crate) struct Look {
     hovered: bool,
     pressed: bool,
     /// From 0 to 1.
-    hover: Motion,
+    pub(crate) hover: Motion,
     /// From 0 to 1, and a bit past them.
     pub(crate) press: Motion,
     /// The same, for what can be on.
@@ -97,6 +109,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             layout: None,
             size: (0.0, 0.0),
             cards: Vec::new(),
+            tracks: Vec::new(),
             shadows: Shadows::default(),
             shown: Vec::new(),
             mouse: None,
@@ -160,10 +173,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     let width = (width - checkbox::TEXT).max(0.0);
                     shown.text.set_max_size(width, ONE_LINE);
                 }
-                Control::Button(_) | Control::Switch(_) => {}
+                Control::Button(_) | Control::Switch(_) | Control::Choice(_) => {}
             }
         }
         self.cards = places.cards;
+        for (track, area) in self.tracks.iter_mut().zip(places.tracks) {
+            track.area = area;
+        }
         self.changed();
         self.follow_mouse(now);
     }
@@ -173,9 +189,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// A button with an `id` that was there before goes on with what it was doing.
     pub fn show(&mut self, content: impl Into<Item<Id>>, now: Instant) {
         let before = std::mem::take(&mut self.shown);
-        let (layout, controls) = Layout::new(content.into());
+        let tracks = std::mem::take(&mut self.tracks);
+        let (layout, content) = Layout::new(content.into());
         let mut labels = before.iter().filter(|old| old.id().is_none());
-        let shown = controls.into_iter().map(|control| {
+        let shown = content.controls.into_iter().map(|control| {
             let old = match &control {
                 // They have no name, so the first one stays the first one.
                 Control::Label(_) => labels.next(),
@@ -198,6 +215,30 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
         });
         self.shown = shown.collect();
+        self.tracks = content.tracks;
+        for track in &mut self.tracks {
+            // It is the one from before when it has the same first choice.
+            let first = |shown: &[Shown<Id>], choices: &Range<usize>| {
+                shown.get(choices.start).map(|shown| shown.number)
+            };
+            let old = tracks.iter().find(|old| {
+                !track.choices.is_empty()
+                    && old.choices.len() == track.choices.len()
+                    && first(&before, &old.choices) == first(&self.shown, &track.choices)
+            });
+            let Some(old) = old else {
+                track.number = self.next;
+                self.next += 1;
+                continue;
+            };
+            track.number = old.number;
+            if let (Some(_), Some(chosen)) = (old.chosen, track.chosen) {
+                track.at = old.at;
+                if old.chosen != track.chosen {
+                    swing(&mut track.at, chosen as f32, now);
+                }
+            }
+        }
         self.layout = Some(layout);
         // One that went away can't be clicked when it comes back.
         self.held = self.held.take().filter(|id| self.has(id));
@@ -243,21 +284,59 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// For the Tab key, `back` when Shift is down. Goes to the next button, in the order of
     /// [`show`](Self::show), and from the last one to the first.
     pub fn focus_next(&mut self, back: bool) {
-        let ids: Vec<_> = self.shown.iter().filter_map(Shown::id).collect();
-        let count = ids.len();
+        // A picker counts as one, the arrow keys go through its choices.
+        let is_stop = |at: &usize| match self.track_of(*at) {
+            Some(track) => *at == track.choices.start + track.chosen.unwrap_or(0),
+            None => self.shown[*at].id().is_some(),
+        };
+        let stops: Vec<_> = (0..self.shown.len()).filter(is_stop).collect();
+        let count = stops.len();
         if count == 0 {
             return;
         }
-        let focus = self.focus.as_ref();
-        let at = focus.and_then(|focus| ids.iter().position(|id| *id == focus));
+        let at = self.focus_at().and_then(|focus| {
+            let track = self.track_of(focus);
+            stops.iter().position(|stop| match track {
+                Some(track) => track.choices.contains(stop),
+                None => *stop == focus,
+            })
+        });
         let next = match (at, back) {
             (Some(at), false) => (at + 1) % count,
             (Some(at), true) => (at + count - 1) % count,
             (None, false) => 0,
             (None, true) => count - 1,
         };
-        let next = ids[next].clone();
-        self.set_focus(Some(next), true);
+        let next = self.shown[stops[next]].id().cloned();
+        self.set_focus(next, true);
+    }
+
+    /// For the left and up key, `back`, and the right and down key. When the keyboard is on a
+    /// [`Picker`](crate::Picker), it returns the choice next to it, as if that was clicked. It returns None at
+    /// the ends and everywhere else, so the app can use these keys for something else there.
+    pub fn choose_next(&mut self, back: bool) -> Option<Id> {
+        let at = self.focus_at()?;
+        let choices = self.track_of(at)?.choices.clone();
+        let next = if back { at.checked_sub(1)? } else { at + 1 };
+        if !choices.contains(&next) {
+            return None;
+        }
+        let next = self.shown[next].id().cloned();
+        self.set_focus(next.clone(), true);
+        next
+    }
+
+    fn focus_at(&self) -> Option<usize> {
+        let focus = self.focus.as_ref()?;
+        self.shown
+            .iter()
+            .position(|shown| shown.id() == Some(focus))
+    }
+
+    /// The picker that has this control as one of its choices.
+    fn track_of(&self, control: usize) -> Option<&Track> {
+        let mut tracks = self.tracks.iter();
+        tracks.find(|track| track.choices.contains(&control))
     }
 
     /// For the Enter and the Space key. Returns the button that has the focus. One that is held with the
@@ -295,6 +374,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     pub(crate) fn version(&self) -> u64 {
         self.version
+    }
+
+    pub(crate) fn tracks(&self) -> &[Track] {
+        &self.tracks
     }
 
     /// The number and the place of each control.
@@ -368,9 +451,22 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             self.draw_card(*card, target)?;
         }
         let (theme, shadows) = (&self.theme, &self.shadows);
-        for shown in &self.shown {
-            let focused =
-                self.focus_shown && self.focus.is_some() && self.focus.as_ref() == shown.id();
+        let canvas = Canvas {
+            target,
+            theme,
+            shadows,
+            now,
+        };
+        let focus = self.focus_at().filter(|_| self.focus_shown);
+        for track in self.tracks.iter().filter(|track| !track.choices.is_empty()) {
+            let area = sharp(track.area, target);
+            let choices = self.shown[track.choices.clone()].iter();
+            let choices: Vec<_> = choices.map(|shown| sharp(shown.area, target)).collect();
+            let focused = focus.is_some_and(|focus| track.choices.contains(&focus));
+            track.draw(area, &choices, focused, &canvas)?;
+        }
+        for (at, shown) in self.shown.iter().enumerate() {
+            let focused = focus == Some(at);
             let (area, look) = (sharp(shown.area, target), &shown.look);
             match &shown.control {
                 Control::Button(button) => {
@@ -382,15 +478,19 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     shown.draw_button(button, target, theme, focused, now)?;
                 }
                 Control::Switch(_) => {
-                    switch::draw(area, look, focused, target, theme, shadows, now)?;
+                    switch::draw(area, look, focused, &canvas)?;
                 }
                 Control::Checkbox(_) => {
-                    checkbox::draw(area, &shown.text, look, focused, target, theme, now)?;
+                    checkbox::draw(area, &shown.text, look, focused, &canvas)?;
+                }
+                Control::Choice(_) => {
+                    picker::draw_choice(area, &shown.text, look, &canvas)?;
                 }
                 Control::Label(label) => shown.draw_label(label, target, theme)?,
             }
         }
-        let moving = self.shown.iter().any(|shown| shown.look.is_moving(now));
+        let moving = self.shown.iter().any(|shown| shown.look.is_moving(now))
+            || self.tracks.iter().any(|track| track.at.is_moving(now));
         self.needs_frame.set(moving);
         Ok(())
     }
@@ -436,11 +536,7 @@ impl Look {
     }
 
     fn turn(&mut self, on: bool, now: Instant) {
-        if animations_enabled() {
-            self.on.swing_to(as_number(on), PRESS, now);
-        } else {
-            self.on = Motion::new(as_number(on));
-        }
+        swing(&mut self.on, as_number(on), now);
     }
 
     /// Returns whether anything is new. The mouse sends far more messages than that.
@@ -479,6 +575,7 @@ impl<Id> Control<Id> {
             Control::Button(button) => Some(&button.id),
             Control::Switch(switch) => Some(&switch.id),
             Control::Checkbox(checkbox) => Some(&checkbox.id),
+            Control::Choice(choice) => Some(&choice.id),
             Control::Label(_) => None,
         }
     }
@@ -487,6 +584,7 @@ impl<Id> Control<Id> {
         match self {
             Control::Switch(Switch { on, .. }) => *on,
             Control::Checkbox(Checkbox { ticked, .. }) => *ticked,
+            Control::Choice(Choice { chosen, .. }) => *chosen,
             _ => false,
         }
     }
@@ -504,6 +602,10 @@ impl<Id> Shown<Id> {
             Control::Button(_) => {
                 let width = self.text.metrics().width.ceil() + 2.0 * SIDE;
                 (width, theme.button_height)
+            }
+            Control::Choice(_) => {
+                let width = self.text.metrics().width.ceil() + 2.0 * picker::SIDE;
+                (width, theme.button_height - 2.0 * picker::GAP)
             }
             Control::Switch(_) => switch::SIZE,
             Control::Checkbox(_) => {
@@ -615,6 +717,7 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
             let weight = if button.main { 600 } else { 500 };
             (button.text.as_str(), theme.font_size, weight, true)
         }
+        Control::Choice(choice) => (choice.text.as_str(), theme.font_size, 500, true),
         Control::Switch(_) => ("", theme.font_size, 400, true),
         Control::Checkbox(checkbox) => (checkbox.text.as_str(), theme.font_size, 400, false),
         Control::Label(label) => {
@@ -692,6 +795,15 @@ pub(crate) fn grown(shape: &D2D1_ROUNDED_RECT, out: f32) -> D2D1_ROUNDED_RECT {
         },
         radiusX: shape.radiusX + out,
         radiusY: shape.radiusY + out,
+    }
+}
+
+/// A bit past the target and back, or at once when the user turned animations off.
+fn swing(motion: &mut Motion, target: f32, now: Instant) {
+    if animations_enabled() {
+        motion.swing_to(target, PRESS, now);
+    } else {
+        *motion = Motion::new(target);
     }
 }
 

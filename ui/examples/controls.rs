@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
-use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Switch, Theme, Ui};
+use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Picker, Switch, Theme, Ui};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -21,7 +21,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -44,6 +44,9 @@ enum Id {
     Close,
     Dark,
     Count,
+    Small,
+    Normal,
+    Large,
 }
 
 struct App {
@@ -51,6 +54,8 @@ struct App {
     ui: Ui<Id>,
     accessibility: Accessibility,
     saved: u32,
+    /// Which size of text is chosen.
+    size: Id,
     /// The count is hidden.
     uncounted: bool,
     /// The user wants light instead of dark, or dark instead of light.
@@ -69,6 +74,7 @@ impl App {
             ui: Ui::new(theme()),
             accessibility: Accessibility::new(hwnd.0, ASKED),
             saved: 0,
+            size: Id::Normal,
             uncounted: false,
             swapped: false,
         };
@@ -94,13 +100,18 @@ impl App {
             self.ui.theme().is_dark(),
         ));
         let count = Checkbox::new(Id::Count, "Count how often I save", !self.uncounted);
+        let size = Picker::new("Size of the text", self.size)
+            .choice(Id::Small, "Small")
+            .choice(Id::Normal, "Normal")
+            .choice(Id::Large, "Large");
         let content = Group::column()
             .padding(24.0)
             .gap(12.0)
             .with(Button::new(Id::Save, "Save changes").main())
             .with(Button::new(Id::Close, close))
             .with(look)
-            .with(count);
+            .with(count)
+            .with(size);
         self.ui.show(content, Instant::now());
     }
 
@@ -144,6 +155,12 @@ fn follow_theme(hwnd: HWND) {
             (_, true) => Theme::dark(),
             (theme, false) => theme,
         };
+        let font_size = match app.size {
+            Id::Small => 12.5,
+            Id::Large => 18.0,
+            _ => theme.font_size,
+        };
+        let theme = Theme { font_size, ..theme };
         app.ui.set_theme(theme, Instant::now());
         app.show();
         app.ui.theme().is_dark()
@@ -180,6 +197,10 @@ fn clicked(hwnd: HWND, id: Id) {
                 app.show();
             });
         }
+        Id::Small | Id::Normal | Id::Large => {
+            with_app(|app| app.size = id);
+            follow_theme(hwnd);
+        }
         Id::Count => {
             with_app(|app| {
                 app.uncounted = !app.uncounted;
@@ -207,6 +228,12 @@ fn key(hwnd: HWND, key: VIRTUAL_KEY, repeated: bool) -> bool {
         VK_RETURN | VK_SPACE if repeated => {}
         VK_RETURN | VK_SPACE => {
             if let Some(id) = with_app(|app| app.ui.press_focused(Instant::now())).flatten() {
+                clicked(hwnd, id);
+            }
+        }
+        VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => {
+            let back = key == VK_LEFT || key == VK_UP;
+            if let Some(id) = with_app(|app| app.ui.choose_next(back)).flatten() {
                 clicked(hwnd, id);
             }
         }
@@ -377,7 +404,7 @@ fn main() -> Result<()> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (420.0 * scale) as i32,
-            (310.0 * scale) as i32,
+            (360.0 * scale) as i32,
             None,
             None,
             Some(instance),

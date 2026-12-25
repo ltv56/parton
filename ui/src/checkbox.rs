@@ -1,17 +1,14 @@
-use std::time::Instant;
-
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, ID2D1DCRenderTarget,
+    D2D1_STROKE_STYLE_PROPERTIES,
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
 use windows_text::TextLayout;
 
-use crate::Theme;
-use crate::ui::{Look, draw_focus, grown};
+use crate::ui::{Canvas, Look, draw_focus, grown};
 
 /// The side of the box.
 const SIDE: f32 = 22.0;
@@ -55,10 +52,11 @@ pub(crate) fn draw(
     text: &TextLayout,
     look: &Look,
     focused: bool,
-    target: &ID2D1DCRenderTarget,
-    theme: &Theme,
-    now: Instant,
+    canvas: &Canvas,
 ) -> Result<()> {
+    let Canvas {
+        target, theme, now, ..
+    } = *canvas;
     let mix = look.on.value(now).clamp(0.0, 1.0);
     let metrics = text.metrics();
     let line = metrics.height / metrics.line_count.max(1) as f32;
