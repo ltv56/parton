@@ -26,16 +26,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, EC_LEFTMARGIN,
     EC_RIGHTMARGIN, EN_CHANGE, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
     GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, PRF_CLIENT, PostMessageW, RegisterClassW, SPI_GETWHEELSCROLLLINES, SW_SHOWNA,
-    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_ENABLE, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SIZE, WNDCLASSW, WNDPROC,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
+    GetWindowTextW, PRF_CLIENT, PostMessageW, RegisterClassW, SW_SHOWNA, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_ENABLE, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT,
+    WM_SETFONT, WM_SIZE, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY,
+    WS_VISIBLE,
 };
 use windows::core::{HSTRING, w};
 
 use crate::field::{Kind, SIDE};
+use crate::scroll::wheel_lines;
 use crate::ui::PALE;
 use crate::{Area, Color, Theme, Ui};
 
@@ -540,13 +541,9 @@ impl Input {
 
     fn wheel(&self, turned: i16) {
         const NOTCH: i32 = 120;
-        let mut lines = 3_u32;
-        let into = Some((&raw mut lines).cast());
-        // SAFETY: Windows writes one number to `lines`.
-        let _ =
-            unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, into, Default::default()) };
-        // Windows says -1 for a whole page.
-        let lines = lines.min(self.kind.borrow().lines.into()) as i32;
+        // no more than can be seen at once
+        let seen = self.kind.borrow().lines.into();
+        let lines = wheel_lines().map_or(seen, |lines| lines.min(seen)) as i32;
         // A touchpad turns it in small steps.
         let turned = self.turned.get() + i32::from(turned) * lines;
         self.turned.set(turned % NOTCH);

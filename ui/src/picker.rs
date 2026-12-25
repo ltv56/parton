@@ -11,6 +11,7 @@ use windows::core::Result;
 use windows_text::TextLayout;
 
 use crate::Area;
+use crate::layout::Place;
 use crate::ui::{Canvas, Look, draw_border, draw_focus};
 
 /// Between the choices and the edge.
@@ -48,6 +49,7 @@ pub(crate) struct Track {
     pub(crate) chosen: Option<usize>,
     /// Stands for it outside of the app, and is not used again.
     pub(crate) number: usize,
+    pub(crate) home: Place,
     pub(crate) area: Area,
     /// Where the pill is, 1.5 for the middle between the second and the third choice.
     pub(crate) at: Motion,

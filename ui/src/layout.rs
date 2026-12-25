@@ -1,6 +1,6 @@
 use parton::Motion;
 use taffy::prelude::*;
-use taffy::{LayoutInput, LayoutOutput, TaffyResult};
+use taffy::{LayoutInput, LayoutOutput, Overflow, TaffyResult};
 
 use crate::picker::{self, Choice, Track};
 use crate::slider;
@@ -15,8 +15,8 @@ pub struct Area {
     pub bottom: f32,
 }
 
-/// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Picker`], a [`Slider`], a [`Progress`], a [`Field`], a [`Label`] or a
-/// [`Group`].
+/// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Picker`], a [`Slider`], a [`Progress`],
+/// a [`Field`], a [`Label`] or a [`Group`].
 pub struct Item<Id>(What<Id>);
 
 enum What<Id> {
@@ -43,6 +43,7 @@ pub struct Group<Id> {
     padding: Option<f32>,
     card: bool,
     fill: bool,
+    scroll: Option<Id>,
     items: Vec<Item<Id>>,
 }
 
@@ -57,25 +58,56 @@ enum Kind {
     Control(usize),
     Card,
     Track,
+    Scroll,
 }
 
 /// What there is to show, in the order of the app.
 pub(crate) struct Content<Id> {
     pub(crate) controls: Vec<Control<Id>>,
     pub(crate) tracks: Vec<Track>,
+    /// One that is in another comes after it.
+    pub(crate) scrolls: Vec<Id>,
 }
 
 #[derive(Default)]
 pub(crate) struct Places {
-    pub(crate) controls: Vec<Area>,
+    pub(crate) controls: Vec<Place>,
     /// One that is on another comes after it.
-    pub(crate) cards: Vec<Area>,
-    pub(crate) tracks: Vec<Area>,
+    pub(crate) cards: Vec<Place>,
+    pub(crate) tracks: Vec<Place>,
+    /// With the height of what is in it.
+    pub(crate) scrolls: Vec<(Place, f32)>,
+}
+
+/// Where something is while nothing is scrolled.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Place {
+    pub(crate) area: Area,
+    /// The one that it scrolls with.
+    pub(crate) inside: Option<usize>,
 }
 
 impl Area {
     pub fn contains(&self, (x, y): (f32, f32)) -> bool {
         (self.left..self.right).contains(&x) && (self.top..self.bottom).contains(&y)
+    }
+
+    pub(crate) fn up(self, by: f32) -> Self {
+        Self {
+            top: self.top - by,
+            bottom: self.bottom - by,
+            ..self
+        }
+    }
+
+    /// The part that is in both. When there is none, it has no point in it.
+    pub(crate) fn both(self, other: Self) -> Self {
+        Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        }
     }
 }
 
@@ -97,6 +129,7 @@ impl<Id> Group<Id> {
             padding: None,
             card: false,
             fill: false,
+            scroll: None,
             items: Vec::new(),
         }
     }
@@ -127,6 +160,15 @@ impl<Id> Group<Id> {
     /// Takes all the room that the others in the row leave, so what comes next is at the right edge.
     pub fn fill(mut self) -> Self {
         self.fill = true;
+        self
+    }
+
+    /// Takes the height that the others leave, and when that is not enough, the user can scroll. `id` is how Parton
+    /// knows how far it was, so no two may have the same. You never get it back.
+    ///
+    /// Pass on the wheel with [`Ui::mouse_wheel`](crate::Ui::mouse_wheel).
+    pub fn scroll(mut self, id: Id) -> Self {
+        self.scroll = Some(id);
         self
     }
 
@@ -208,6 +250,7 @@ impl Layout {
         let mut found = Content {
             controls: Vec::new(),
             tracks: Vec::new(),
+            scrolls: Vec::new(),
         };
         let content = node(&mut tree, content, true, &mut found);
         let window = tree.new_with_children(Group::<Id>::column().style(), &[content]);
@@ -247,7 +290,7 @@ impl Layout {
             .compute_layout_with_measure(self.window, space, measure);
         done.expect(OURS);
         let mut places = Places::default();
-        self.collect(self.window, (0.0, 0.0), &mut places);
+        self.collect(self.window, (0.0, 0.0), None, &mut places);
         places
     }
 
@@ -261,7 +304,13 @@ impl Layout {
     }
 
     /// Goes through the tree in the same order as [`node`].
-    fn collect(&self, node: NodeId, (left, top): (f32, f32), places: &mut Places) {
+    fn collect(
+        &self,
+        node: NodeId,
+        (left, top): (f32, f32),
+        mut inside: Option<usize>,
+        places: &mut Places,
+    ) {
         let layout = self.tree.layout(node).expect(OURS);
         let (left, top) = (left + layout.location.x, top + layout.location.y);
         let area = Area {
@@ -270,14 +319,21 @@ impl Layout {
             right: left + layout.size.width,
             bottom: top + layout.size.height,
         };
+        let place = Place { area, inside };
         match self.tree.get_node_context(node) {
-            Some(Kind::Control(_)) => places.controls.push(area),
-            Some(Kind::Card) => places.cards.push(area),
-            Some(Kind::Track) => places.tracks.push(area),
+            Some(Kind::Control(_)) => places.controls.push(place),
+            Some(Kind::Card) => places.cards.push(place),
+            Some(Kind::Track) => places.tracks.push(place),
+            Some(Kind::Scroll) => {
+                let all = self.tree.child_at_index(node, 0).expect(OURS);
+                let height = self.tree.layout(all).expect(OURS).size.height;
+                inside = Some(places.scrolls.len());
+                places.scrolls.push((place, height));
+            }
             None => {}
         }
         for child in self.tree.children(node).expect(OURS) {
-            self.collect(child, (left, top), places);
+            self.collect(child, (left, top), inside, places);
         }
     }
 }
@@ -364,6 +420,7 @@ fn node<Id: PartialEq>(
                 choices: first..found.controls.len(),
                 chosen,
                 number: 0,
+                home: Place::default(),
                 area: Area::default(),
                 at: Motion::new(chosen.unwrap_or(0) as f32),
             });
@@ -377,16 +434,51 @@ fn node<Id: PartialEq>(
                 .map(|()| made)
         }
         What::Group(group) => {
-            let style = group.style();
+            let mut style = group.style();
+            let before = found.scrolls.len();
+            let scrolls = group.scroll.is_some();
+            found.scrolls.extend(group.scroll);
             let column = group.direction == FlexDirection::Column;
             let items = group.items.into_iter();
             let items: Vec<_> = items.map(|item| node(tree, item, column, found)).collect();
-            let made = tree.new_with_children(style, &items);
-            if group.card {
-                let made = made.as_ref().expect(OURS);
-                tree.set_node_context(*made, Some(Kind::Card)).expect(OURS);
+            // It can be as high as it wants.
+            style.flex_shrink = if scrolls { 0.0 } else { style.flex_shrink };
+            // What scrolls takes the height that is left, so all around it do that too.
+            let around = |style: Style| Style {
+                flex_grow: if in_column { 1.0 } else { style.flex_grow },
+                // Too high at first, and then it shrinks. Where there is no end to the height, all of it is seen.
+                flex_basis: if in_column { auto() } else { style.flex_basis },
+                align_self: Some(AlignSelf::STRETCH),
+                min_size: Size {
+                    width: style.min_size.width,
+                    height: length(0.0),
+                },
+                ..style
+            };
+            if found.scrolls.len() > before && !scrolls {
+                style = around(style);
             }
-            made
+            let mut made = tree.new_with_children(style, &items).expect(OURS);
+            if scrolls {
+                let style = around(Style {
+                    flex_direction: FlexDirection::Column,
+                    overflow: taffy::Point {
+                        x: Overflow::Hidden,
+                        y: Overflow::Hidden,
+                    },
+                    ..room(group.fill)
+                });
+                made = tree.new_with_children(style.clone(), &[made]).expect(OURS);
+                tree.set_node_context(made, Some(Kind::Scroll)).expect(OURS);
+                if group.card {
+                    // the card stays, and what is on it moves
+                    made = tree.new_with_children(style, &[made]).expect(OURS);
+                }
+            }
+            if group.card {
+                tree.set_node_context(made, Some(Kind::Card)).expect(OURS);
+            }
+            Ok(made)
         }
     };
     made.expect(OURS)
