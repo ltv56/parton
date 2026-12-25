@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use parton::{EffectFrame, EffectSurface, FrameTimer, Motion, Shape, animations_enabled};
+use parton::{EffectFrame, EffectSurface, FrameTimer, Motion, Shape, Spring, animations_enabled};
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
@@ -65,6 +65,13 @@ const SHADOW_WIDE: f32 = 22.0;
 const MELT: f32 = 18.0;
 
 const FOLLOW: Duration = Duration::from_millis(350);
+/// Loose enough to swing a little when the knob comes up.
+const KNOB: Spring = Spring {
+    stiffness: 300.0,
+    damping: 16.0,
+};
+/// How fast a click pushes the knob down.
+const PUSH: f32 = -12.0;
 /// In units per second, and per second again.
 const GRAVITY: f32 = 900.0;
 const DROPS_PER_CLICK: u32 = 6;
@@ -96,7 +103,7 @@ struct App {
     label: TextLayout,
     size: Cell<(u32, u32)>,
     knob_x: Cell<Motion>,
-    /// From 0 in the bar to 1.
+    /// From 0 in the bar to 1, and a bit further when it swings.
     knob_up: Cell<Motion>,
     drops: RefCell<Vec<Drop>>,
     clicks: Cell<u32>,
@@ -131,21 +138,23 @@ impl App {
 
     /// `x` is where the mouse is in the picture, None when it is not over the bar.
     fn point(&self, x: Option<f32>, now: Instant) {
-        let duration = if animations_enabled() {
-            FOLLOW
-        } else {
-            Duration::ZERO
-        };
+        let animated = animations_enabled();
+        let duration = if animated { FOLLOW } else { Duration::ZERO };
         let (mut knob_x, mut knob_up) = (self.knob_x.get(), self.knob_up.get());
         if let Some(x) = x {
             let x = x.clamp(BAR.0 - BAR_HALF, BAR.0 + BAR_HALF);
-            if knob_up.value(now) == 0.0 {
+            if knob_up.value(now) <= 0.0 {
                 // nobody sees it, so it comes up where the mouse is
                 knob_x = Motion::new(x);
             }
             knob_x.spring_to(x, duration, now);
         }
-        knob_up.spring_to(if x.is_some() { 1.0 } else { 0.0 }, duration, now);
+        let up = if x.is_some() { 1.0 } else { 0.0 };
+        if animated {
+            knob_up.swing_to(up, KNOB, now);
+        } else {
+            knob_up = Motion::new(up);
+        }
         self.knob_x.set(knob_x);
         self.knob_up.set(knob_up);
         self.moving.set(true);
@@ -155,6 +164,9 @@ impl App {
         if !animations_enabled() {
             return;
         }
+        let mut knob_up = self.knob_up.get();
+        knob_up.kick(PUSH, KNOB, now);
+        self.knob_up.set(knob_up);
         let from = self.knob_x.get().value(now);
         let mut drops = self.drops.borrow_mut();
         for _ in 0..DROPS_PER_CLICK {
@@ -182,7 +194,7 @@ impl App {
         self.drops
             .borrow_mut()
             .retain(|drop| drop.place(now).is_some());
-        let up = knob_up.value(now);
+        let up = knob_up.value(now).max(0.0);
         // the middle, half the length of the straight part, the radius
         let mut shapes = vec![
             [BAR.0, BAR.1, BAR_HALF, BAR_RADIUS],

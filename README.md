@@ -171,6 +171,24 @@ fn next_frame(opacity: &Motion, hwnd: HWND) -> Result<bool> {
 
 `ease_to` starts at full speed and slows down, which suits something that appears. `spring_to` starts from the speed it already has, which suits a target that can change halfway, such as the hover of a button.
 
+`swing_to` takes a spring of your own, which can swing past the target, and `kick` pushes a number away from where it is:
+
+```rust
+use parton::{Motion, Spring};
+use std::time::Instant;
+
+/// Less damping swings longer.
+const LOOSE: Spring = Spring { stiffness: 430.0, damping: 8.5 };
+
+fn drop_file(size: &mut Motion, push: &mut Motion, now: Instant) {
+    size.swing_to(48.0, LOOSE, now);
+    // in units per second; it wobbles and comes back
+    push.kick(-260.0, LOOSE, now);
+}
+```
+
+`LOOSE.faster(1.4)` takes the same way in less time.
+
 ### Text
 
 Parton has no text code of its own. Use [windows-text](https://crates.io/crates/windows-text) from Microsoft to lay out and measure text, and draw the layout on the frame:

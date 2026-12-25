@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `Surface` draws opaque windows with Direct2D on the CPU, without a graphics driver.
 - `LayeredSurface` draws windows with see-through parts, and fades them.
-- `Motion` moves a number to a target over time, for fades and slides. It can change its target halfway without a jerk.
+- `Motion` moves a number to a target over time, for fades and slides. It can change its target halfway without a jerk, and swing or wobble like a `Spring`.
 - `animations_enabled` tells whether the user leaves animations on in Windows.
 - `EffectSurface` runs a pixel shader of the app on the CPU, only where its shapes are, and lets the app draw text over it.
 - `parton-shader` compiles such a shader in the build script of the app.
