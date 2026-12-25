@@ -210,8 +210,9 @@ impl EffectSurface {
         let (canvas, painted) = devices.paint(scene, paint)?;
         // SAFETY: no input. A status such as "the window is covered" is no error.
         unsafe { canvas.chain.Present(0, DXGI_PRESENT(0)) }.ok()?;
-        devices.on_screen.set(Some(devices.timer.next_time()));
         devices.show(&canvas.chain)?;
+        // Last: a new chain can miss the frame that was next before `show`.
+        devices.on_screen.set(Some(devices.timer.next_time()));
         Ok(painted)
     }
 }
