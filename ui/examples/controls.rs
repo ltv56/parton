@@ -53,6 +53,8 @@ enum Id {
     Large,
     Corners,
     Name,
+    Word,
+    Note,
 }
 
 struct App {
@@ -145,7 +147,14 @@ impl App {
             .with(size)
             .with(corners)
             .with(Progress::new("Saved of 40", self.saved as f32 / 40.0))
-            .with(hello);
+            .with(hello)
+            .with(
+                Field::new(Id::Word, "Password")
+                    .hint("Password, once there is a name")
+                    .password()
+                    .enabled(!name.is_empty()),
+            )
+            .with(Field::new(Id::Note, "Note").hint("Note").lines(3));
         self.ui.show(content, Instant::now());
     }
 
@@ -248,7 +257,7 @@ fn clicked(hwnd: HWND, id: Id) {
             follow_theme(hwnd);
         }
         // The user let go of it. An app can save the value now.
-        Id::Corners | Id::Name => {}
+        Id::Corners | Id::Name | Id::Word | Id::Note => {}
         Id::Count => {
             with_app(|app| {
                 app.uncounted = !app.uncounted;
@@ -479,7 +488,7 @@ fn main() -> Result<()> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (420.0 * scale) as i32,
-            (472.0 * scale) as i32,
+            (606.0 * scale) as i32,
             None,
             None,
             Some(instance),
