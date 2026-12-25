@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{
     BitBlt, GetDC, InvalidateRect, MapWindowPoints, ReleaseDC, SRCCOPY, UpdateWindow,
 };
 use windows::Win32::UI::Controls::{
-    EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_GETPASSWORDCHAR, EM_SETSEL,
+    EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_GETPASSWORDCHAR, EM_SETSEL, EM_UNDO,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, IsWindowEnabled, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE,
@@ -584,4 +584,66 @@ fn the_wheel_scrolls_several_lines() {
     // a touchpad
     assert_eq!([0; 4].map(|_| wheel(-30))[3], down);
     assert_eq!(app.events(), []);
+}
+
+const CTRL_A: &str = "\u{1}";
+const CTRL_BACKSPACE: &str = "\u{7f}";
+
+#[test]
+fn ctrl_a_selects_all() {
+    let mut app = App::new();
+    let edit = app.edits()[0];
+    app.fields.set_text(&1, "một hai");
+    app.write(edit, CTRL_A);
+    assert_eq!(app.events(), []);
+    app.write(edit, "x");
+    assert_eq!(app.fields.text(&1), "x");
+}
+
+#[test]
+fn ctrl_backspace_deletes_a_word() {
+    let mut app = App::new();
+    app.ui
+        .show(Field::new(1, "Ghi chú").lines(3), Instant::now());
+    app.run();
+    let edit = app.edits()[0];
+    let select = |from: usize, to: isize| unsafe {
+        SendMessageW(edit, EM_SETSEL, Some(WPARAM(from)), Some(LPARAM(to)));
+    };
+    for (before, after) in [
+        ("một hai ba", "một hai "),
+        ("một hai  ", "một "),
+        ("một", ""),
+        ("", ""),
+        ("a.b, tie\u{302}\u{301}ng_1", "a.b, "),
+        ("a.b, ", "a.b"),
+        ("một\nhai", "một\n"),
+        ("một\n  ", "một\n"),
+        ("một\n", "một"),
+        ("日本 👍", "日本 "),
+    ] {
+        app.fields.set_text(&1, before);
+        select(99, 99);
+        app.write(edit, CTRL_BACKSPACE);
+        assert_eq!(app.fields.text(&1), after, "{before:?}");
+    }
+    app.events();
+    app.fields.set_text(&1, "một hai ba");
+    select(7, 7);
+    app.write(edit, CTRL_BACKSPACE);
+    assert_eq!(app.fields.text(&1), "một  ba");
+    assert_eq!(app.events(), [(1, FieldEvent::Changed)]);
+    unsafe { SendMessageW(edit, EM_UNDO, None, None) };
+    assert_eq!(app.fields.text(&1), "một hai ba");
+    select(2, 5);
+    app.write(edit, CTRL_BACKSPACE);
+    assert_eq!(app.fields.text(&1), "mộai ba");
+
+    app.ui
+        .show(Field::new(1, "Mật khẩu").password(), Instant::now());
+    app.run();
+    let edit = app.edits()[0];
+    unsafe { SendMessageW(edit, EM_SETSEL, Some(WPARAM(99)), Some(LPARAM(99))) };
+    app.write(edit, CTRL_BACKSPACE);
+    assert_eq!(app.fields.text(&1), "");
 }

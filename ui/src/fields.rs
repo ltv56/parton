@@ -14,7 +14,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
-    EM_GETPASSWORDCHAR, EM_LINESCROLL, EM_SETMARGINS, EM_SETPASSWORDCHAR,
+    EM_GETPASSWORDCHAR, EM_GETSEL, EM_LINESCROLL, EM_REPLACESEL, EM_SETMARGINS, EM_SETPASSWORDCHAR,
+    EM_SETSEL,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -503,6 +504,36 @@ impl Input {
         }
     }
 
+    /// What is selected, or the word before the cursor.
+    fn delete_word(&self) {
+        let edit = self.edit.get();
+        let (mut start, mut end) = (0_u32, 0_u32);
+        let from = Some(WPARAM(&raw mut start as usize));
+        let to = Some(LPARAM(&raw mut end as isize));
+        // SAFETY: Windows writes one number to each of the two. The buffer is as long as it says, and the empty text
+        // outlives the call.
+        unsafe {
+            SendMessageW(edit, EM_GETSEL, from, to);
+            if start == end {
+                let mut text = vec![0; GetWindowTextLengthW(edit) as usize + 1];
+                let length = GetWindowTextW(edit, &mut text) as usize;
+                let before = &text[..length.min(end as usize)];
+                // dots don't tell where a word starts
+                let hidden = self.kind.borrow().password;
+                let start = if hidden { 0 } else { word_start(before) };
+                SendMessageW(
+                    edit,
+                    EM_SETSEL,
+                    Some(WPARAM(start)),
+                    Some(LPARAM(end as isize)),
+                );
+            }
+            let nothing = LPARAM(w!("").0 as isize);
+            // it can be undone
+            SendMessageW(edit, EM_REPLACESEL, Some(WPARAM(1)), Some(nothing));
+        }
+    }
+
     fn wheel(&self, turned: i16) {
         const NOTCH: i32 = 120;
         let mut lines = 3_u32;
@@ -596,6 +627,44 @@ fn place(area: Area, scale: f32, height: i32) -> RECT {
         top,
         right: pixels(area.right - SIDE).max(left),
         bottom: top + height,
+    }
+}
+
+/// Where the last word starts: before it are spaces, a new line or other signs.
+fn word_start(text: &[u16]) -> usize {
+    const RETURN: u16 = 13;
+    const NEW_LINE: u16 = 10;
+    // a space, a tab, and the wide spaces
+    let is_space = |letter: u16| matches!(letter, 32 | 9 | 0xA0 | 0x3000);
+    let is_end = |letter: u16| matches!(letter, RETURN | NEW_LINE);
+    // All that is not ASCII counts as a letter, so accents on their own stay with theirs.
+    let is_sign = |letter: u16| {
+        let ascii = u8::try_from(letter).unwrap_or(b'a');
+        ascii.is_ascii_punctuation() && ascii != b'_'
+    };
+    let back = |from: usize, goes: &dyn Fn(u16) -> bool| {
+        let stop = text[..from].iter().rposition(|letter| !goes(*letter));
+        stop.map_or(0, |at| at + 1)
+    };
+    let end = back(text.len(), &is_space);
+    match text[..end].last() {
+        None => 0,
+        Some(last) if is_end(*last) => {
+            // only the new line, or the spaces after it
+            if end < text.len() {
+                end
+            } else {
+                end - if text.ends_with(&[RETURN, NEW_LINE]) {
+                    2
+                } else {
+                    1
+                }
+            }
+        }
+        Some(last) if is_sign(*last) => back(end, &is_sign),
+        _ => back(end, &|letter| {
+            !is_space(letter) && !is_end(letter) && !is_sign(letter)
+        }),
     }
 }
 
@@ -700,6 +769,8 @@ unsafe extern "system" fn edit_procedure(
     const RETURN: u16 = VK_RETURN.0;
     const ESCAPE: u16 = VK_ESCAPE.0;
     const CTRL_RETURN: u16 = 10;
+    const CTRL_A: u16 = 1;
+    const CTRL_BACKSPACE: u16 = 127;
     // SAFETY: it is a child of the window that owns the input, so it goes away first.
     unsafe {
         let input = &*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Input);
@@ -728,6 +799,15 @@ unsafe extern "system" fn edit_procedure(
             (WM_ERASEBKGND, _) => return LRESULT(1),
             (WM_PAINT, _) => {
                 input.paint();
+                return LRESULT(0);
+            }
+            // The edit control writes these into the text.
+            (WM_CHAR, CTRL_A) => {
+                SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                return LRESULT(0);
+            }
+            (WM_CHAR, CTRL_BACKSPACE) => {
+                input.delete_word();
                 return LRESULT(0);
             }
             // Without a scroll bar of its own it does not listen to the wheel.
