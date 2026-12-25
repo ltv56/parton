@@ -48,9 +48,12 @@ impl Drop for Window {
     }
 }
 
-/// An effect that leaves the whole frame transparent.
+/// Leaves the whole frame transparent.
+const NOTHING: &str = "float soft(float2 p, uint shapes) { return 0; }
+    float4 effect(float2 p, uint shapes, float layer) { return 0; }";
+
 fn nothing() -> Vec<u8> {
-    parton_shader::compile("float4 effect(float2 p, uint shapes) { return 0; }", "test").unwrap()
+    parton_shader::compile(NOTHING, "test").unwrap()
 }
 
 fn grey(frame: &EffectFrame, level: f32, alpha: f32) -> Result<()> {

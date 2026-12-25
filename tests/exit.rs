@@ -18,6 +18,10 @@ thread_local! {
 }
 
 /// One that has drawn, so its worker threads have started.
+/// Leaves the whole frame transparent.
+const NOTHING: &str = "float soft(float2 p, uint shapes) { return 0; }
+    float4 effect(float2 p, uint shapes, float layer) { return 0; }";
+
 fn effect_surface() -> EffectSurface {
     let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
     let (class, title) = (w!("Static"), w!(""));
@@ -26,8 +30,7 @@ fn effect_surface() -> EffectSurface {
             style, class, title, WS_POPUP, 0, 0, 40, 30, None, None, None, None,
         )
     };
-    let effect =
-        parton_shader::compile("float4 effect(float2 p, uint shapes) { return 0; }", "test");
+    let effect = parton_shader::compile(NOTHING, "test");
     let effect = effect.unwrap();
     let surface = EffectSurface::new(hwnd.unwrap().0, 96.0, &effect).unwrap();
     surface.draw((40, 30), &[], &[], |_| Ok(())).unwrap();

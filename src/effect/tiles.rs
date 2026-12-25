@@ -14,6 +14,8 @@ pub struct Shape {
     /// How far from this box anything of the shape can be seen, or changes another shape. For a circle,
     /// an empty box in its middle and a reach that includes the radius saves tiles at the corners.
     pub reach: f32,
+    /// The same for the soft part of the shape, such as its shadow. None when it has no such part.
+    pub soft_reach: Option<f32>,
 }
 
 /// An effect gets the shapes as the bits of a number.
@@ -22,40 +24,46 @@ pub(super) const MAX_SHAPES: usize = 32;
 /// The side of a tile in pixels.
 pub(super) const TILE: u32 = 16;
 
-/// A place in pixels, and a bit for every shape that reaches it.
+/// A place in pixels, and a bit for every shape that reaches it, or whose soft part does.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Tile {
     pub(super) x: f32,
     pub(super) y: f32,
     pub(super) shapes: u32,
+    pub(super) soft: u32,
 }
 
 /// The tiles that at least one shape reaches. `scale` is the size of a unit in pixels.
 pub(super) fn tiles(size: (u32, u32), scale: f32, shapes: &[Shape]) -> Vec<Tile> {
     let (columns, rows) = (size.0.div_ceil(TILE), size.1.div_ceil(TILE));
-    let mut reached = vec![0_u32; columns as usize * rows as usize];
+    let mut reached = vec![(0_u32, 0_u32); columns as usize * rows as usize];
     for (bit, shape) in shapes.iter().enumerate() {
         // one pixel more, for the smooth edge
-        let reach = shape.reach * scale + 1.0;
+        let pixels = |reach: f32| reach * scale + 1.0;
+        // no distance is less than 0
+        let (reach, soft) = (pixels(shape.reach), shape.soft_reach.map_or(-1.0, pixels));
+        let furthest = reach.max(soft);
         let across = Side::new(shape.left * scale, shape.right * scale);
         let down = Side::new(shape.top * scale, shape.bottom * scale);
-        for row in down.tiles(reach, rows) {
+        for row in down.tiles(furthest, rows) {
             let far = down.gap(row);
-            for column in across.tiles(reach, columns) {
-                if across.gap(column).hypot(far) <= reach {
-                    reached[(row * columns + column) as usize] |= 1 << bit;
-                }
+            for column in across.tiles(furthest, columns) {
+                let distance = across.gap(column).hypot(far);
+                let tile = &mut reached[(row * columns + column) as usize];
+                tile.0 |= u32::from(distance <= reach) << bit;
+                tile.1 |= u32::from(distance <= soft) << bit;
             }
         }
     }
     let tiles = reached.into_iter().zip(0..);
     tiles
-        .filter(|&(shapes, _)| shapes != 0)
-        .map(|(shapes, index)| Tile {
+        .filter(|&((shapes, soft), _)| shapes | soft != 0)
+        .map(|((shapes, soft), index)| Tile {
             x: (index % columns * TILE) as f32,
             y: (index / columns * TILE) as f32,
             shapes,
+            soft,
         })
         .collect()
 }
@@ -101,6 +109,7 @@ mod tests {
             right: x,
             bottom: y,
             reach,
+            soft_reach: None,
         }
     }
 
@@ -112,6 +121,7 @@ mod tests {
             x,
             y: 0.0,
             shapes: 1,
+            soft: 0,
         });
         assert_eq!(one, want);
         // near a corner, but the reach is round
@@ -120,6 +130,18 @@ mod tests {
         // the same at 200%
         assert_eq!(tiles((64, 64), 2.0, &[dot(16.0, 4.0, 2.5)]), want);
         assert_eq!(tiles((64, 64), 1.0, &[]), []);
+    }
+
+    #[test]
+    fn the_soft_part_has_a_reach_of_its_own() {
+        let shape = Shape {
+            soft_reach: Some(20.0),
+            ..dot(8.0, 8.0, 5.0)
+        };
+        let two = [dot(40.0, 8.0, 5.0), shape];
+        let tiles = tiles((64, 16), 1.0, &two);
+        let seen: Vec<_> = tiles.iter().map(|tile| (tile.shapes, tile.soft)).collect();
+        assert_eq!(seen, [(0b10, 0b10), (0, 0b10), (0b01, 0)]);
     }
 
     #[test]
@@ -156,6 +178,7 @@ mod tests {
                     right: random(170.0) - 10.0,
                     bottom: random(110.0) - 10.0,
                     reach: random(25.0),
+                    soft_reach: Some(random(40.0)),
                 })
                 .collect();
             let tiles = tiles((width, height), scale, &shapes);
@@ -163,15 +186,21 @@ mod tests {
                 let near = |tile: &&Tile| {
                     tile.x as u32 == x / TILE * TILE && tile.y as u32 == y / TILE * TILE
                 };
-                let known = tiles.iter().find(near).map_or(0, |tile| tile.shapes);
+                let known = tiles.iter().find(near);
+                let (shapes_here, soft_here) =
+                    known.map_or((0, 0), |tile| (tile.shapes, tile.soft));
                 let (x, y) = ((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
                 for (bit, shape) in shapes.iter().enumerate() {
                     let across =
                         x - x.clamp(shape.left.min(shape.right), shape.left.max(shape.right));
                     let down =
                         y - y.clamp(shape.top.min(shape.bottom), shape.top.max(shape.bottom));
-                    if across.hypot(down) <= shape.reach {
-                        assert!(known & 1 << bit != 0, "{x} {y} {shape:?}");
+                    let distance = across.hypot(down);
+                    if distance <= shape.reach {
+                        assert!(shapes_here & 1 << bit != 0, "{x} {y} {shape:?}");
+                    }
+                    if distance <= shape.soft_reach.unwrap() {
+                        assert!(soft_here & 1 << bit != 0, "{x} {y} {shape:?}");
                     }
                 }
             }

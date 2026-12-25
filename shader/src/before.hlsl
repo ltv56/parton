@@ -3,6 +3,11 @@ cbuffer PartonFrame : register(b0) {
     float2 FrameSize;
     // the side of one pixel in those units
     float FramePixel;
+    // The rest is for Parton. All of it in the same units: from one middle to the next in this pass,
+    // the size of the whole picture in this pass, and the size of the soft layer.
+    float parton_step;
+    float2 parton_size;
+    float2 parton_soft_size;
 };
 // HLSL warns when two loops of a function use the same name, which is fine here.
 #pragma warning(disable : 3078)

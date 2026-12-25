@@ -337,7 +337,11 @@ impl Devices {
 fn shapes_make_sense(shapes: &[Shape]) -> bool {
     let finite = |shape: &Shape| {
         let sides = [shape.left, shape.top, shape.right, shape.bottom];
-        sides.iter().all(|side| side.is_finite()) && shape.reach.is_finite() && shape.reach >= 0.0
+        let reaches = [shape.reach, shape.soft_reach.unwrap_or(0.0)];
+        sides.iter().all(|side| side.is_finite())
+            && reaches
+                .iter()
+                .all(|reach| reach.is_finite() && *reach >= 0.0)
     };
     shapes.len() <= MAX_SHAPES && shapes.iter().all(finite)
 }
@@ -388,15 +392,23 @@ mod tests {
         right: 10_000.0,
         bottom: 10_000.0,
         reach: 0.0,
+        soft_reach: None,
     }];
 
+    /// An effect without soft parts.
     fn compile(source: &str) -> Vec<u8> {
+        compile_soft(&format!(
+            "float soft(float2 p, uint shapes) {{ return 0; }} {source}"
+        ))
+    }
+
+    fn compile_soft(source: &str) -> Vec<u8> {
         parton_shader::compile(source, "test.hlsl").unwrap()
     }
 
     /// An effect that leaves the whole frame transparent.
     fn nothing() -> Vec<u8> {
-        compile("float4 effect(float2 p, uint shapes) { return 0; }")
+        compile("float4 effect(float2 p, uint shapes, float layer) { return 0; }")
     }
 
     /// A window that is never shown.
@@ -526,7 +538,7 @@ mod tests {
     fn the_effect_knows_the_place_of_every_pixel() {
         // red and green count the pixels, blue and alpha tell the size of the frame
         let effect = compile(
-            "float4 effect(float2 p, uint shapes) {
+            "float4 effect(float2 p, uint shapes, float layer) {
                 float2 pixel = p / FramePixel - .5;
                 return float4(pixel / 255, FrameSize / FramePixel / 255);
             }",
@@ -552,7 +564,7 @@ mod tests {
     fn leaving_out_far_shapes_does_not_change_the_picture() {
         let effect = compile(
             "cbuffer App : register(b1) { float4 Dot[5]; };
-            float4 effect(float2 p, uint shapes) {
+            float4 effect(float2 p, uint shapes, float layer) {
                 float d = 1000;
                 EACH_SHAPE(i, shapes) {
                     float one = distance(p, Dot[i].xy) - Dot[i].z;
@@ -580,6 +592,7 @@ mod tests {
                 right: x,
                 bottom: y,
                 reach: radius + 6.0,
+                soft_reach: None,
             });
             let size = ((90.0 * dpi / 96.0) as u32, (80.0 * dpi / 96.0) as u32);
             let tiled = surface.picture(size, &dots, &shapes, |_| Ok(())).unwrap();
@@ -590,10 +603,97 @@ mod tests {
         }
     }
 
+    /// A glow around three moving dots, against the same glow worked out for every pixel.
+    #[test]
+    fn soft_parts_look_the_same_on_the_coarse_grid() {
+        let glow = "cbuffer App : register(b1) { float4 Dot[3]; };
+            float soft(float2 p, uint shapes) {
+                float sum = 0;
+                EACH_SHAPE(i, shapes) {
+                    float2 d = p - Dot[i].xy;
+                    sum += Dot[i].z * smoothstep(0, 1, saturate(1 - length(d) / Dot[i].w));
+                }
+                return sum;
+            }
+            float4 effect(float2 p, uint shapes, float layer) ";
+        let coarse = compile_soft(&format!("{glow} {{ return layer; }}"));
+        let exact = compile_soft(&format!("{glow} {{ return soft(p, shapes); }}"));
+        let window = Hidden::new();
+        let coarse = EffectSurface::new(window.0.0, 96.0, &coarse).unwrap();
+        let other = Hidden::new();
+        let exact = EffectSurface::new(other.0.0, 96.0, &exact).unwrap();
+        for (step, dpi) in [90.0, 96.0, 120.0, 144.0, 168.0, 192.0, 300.0, 400.0]
+            .into_iter()
+            .enumerate()
+        {
+            coarse.set_dpi(dpi).unwrap();
+            exact.set_dpi(dpi).unwrap();
+            let moved = step as f32 * 5.3;
+            let dots = [
+                [20.0 + moved, 30.0, 0.5, 24.0],
+                [60.0, 20.0 + moved, 0.4, 20.0],
+                [99.0, 70.0, 0.6, 30.0],
+            ];
+            let shapes = |soft: bool| {
+                dots.map(|[x, y, _, reach]| Shape {
+                    left: x,
+                    top: y,
+                    right: x,
+                    bottom: y,
+                    reach: if soft { 0.0 } else { reach },
+                    soft_reach: soft.then_some(reach),
+                })
+            };
+            let size = ((103.0 * dpi / 96.0) as u32, (81.0 * dpi / 96.0) as u32);
+            let fast = coarse.picture(size, &dots, &shapes(true), |_| Ok(()));
+            let slow = exact.picture(size, &dots, &shapes(false), |_| Ok(()));
+            let alpha = |pixels: Result<Vec<u32>>| -> Vec<u32> {
+                pixels.unwrap().iter().map(|pixel| pixel >> 24).collect()
+            };
+            let (fast, slow) = (alpha(fast), alpha(slow));
+            assert!(slow.contains(&0) && slow.iter().any(|&alpha| alpha > 120));
+            let off = fast.iter().zip(&slow).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(off.unwrap() <= 3, "{dpi}: {off:?}");
+        }
+    }
+
+    #[test]
+    fn the_soft_layer_is_in_its_place_and_goes_away() {
+        let ramp = compile_soft(
+            "float soft(float2 p, uint shapes) { return (p.x + p.y) / FrameSize.x / 2; }
+            float4 effect(float2 p, uint shapes, float layer) { return layer; }",
+        );
+        let window = Hidden::new();
+        let surface = EffectSurface::new(window.0.0, 96.0, &ramp).unwrap();
+        let soft = [Shape {
+            soft_reach: Some(0.0),
+            ..EVERYWHERE[0]
+        }];
+        for (dpi, width, height) in [(96.0, 101, 57), (144.0, 100, 57), (192.0, 103, 58)] {
+            surface.set_dpi(dpi).unwrap();
+            let pixels = surface
+                .picture((width, height), &[], &soft, |_| Ok(()))
+                .unwrap();
+            // The outer pixels have no points on both sides.
+            for (y, x) in (4..height - 4).flat_map(|y| (4..width - 4).map(move |x| (y, x))) {
+                let want = (x + y + 1) as f32 / width as f32 / 2.0 * 255.0;
+                let seen = pixels[(y * width + x) as usize] >> 24;
+                assert!(
+                    (seen as f32 - want).abs() <= 1.5,
+                    "{dpi} {x} {y}: {seen} {want}"
+                );
+            }
+            let pixels = surface
+                .picture((width, height), &[], &EVERYWHERE, |_| Ok(()))
+                .unwrap();
+            assert!(pixels.iter().all(|&pixel| pixel == 0), "{dpi}");
+        }
+    }
+
     #[test]
     fn without_shapes_there_is_no_effect() {
         let window = Hidden::new();
-        let white = compile("float4 effect(float2 p, uint shapes) { return 1; }");
+        let white = compile("float4 effect(float2 p, uint shapes, float layer) { return 1; }");
         let surface = EffectSurface::new(window.0.0, 96.0, &white).unwrap();
         for (shapes, want) in [
             (&EVERYWHERE[..], u32::MAX),
@@ -633,6 +733,14 @@ mod tests {
                 reach: -1.0,
                 ..shape
             }],
+            &[Shape {
+                soft_reach: Some(-1.0),
+                ..shape
+            }],
+            &[Shape {
+                soft_reach: Some(f32::INFINITY),
+                ..shape
+            }],
         ] {
             assert_eq!(draw(shapes).unwrap_err().code(), E_INVALIDARG);
         }
@@ -641,7 +749,7 @@ mod tests {
     #[test]
     fn the_effect_works_in_units_of_the_layout() {
         let effect = compile(
-            "float4 effect(float2 p, uint shapes) { return float4(p, FrameSize.x, FramePixel * 100) / 255; }",
+            "float4 effect(float2 p, uint shapes, float layer) { return float4(p, FrameSize.x, FramePixel * 100) / 255; }",
         );
         let window = Hidden::new();
         let surface = EffectSurface::new(window.0.0, 96.0, &effect).unwrap();
@@ -677,7 +785,7 @@ mod tests {
     fn the_params_can_change_between_frames() {
         let effect = compile(
             "cbuffer App : register(b1) { float4 Row[3]; };
-            float4 effect(float2 p, uint shapes) { return Row[p.x]; }",
+            float4 effect(float2 p, uint shapes, float layer) { return Row[p.x]; }",
         );
         let window = Hidden::new();
         let surface = EffectSurface::new(window.0.0, 96.0, &effect).unwrap();
@@ -715,7 +823,9 @@ mod tests {
     #[test]
     fn painting_goes_over_the_effect() {
         let window = Hidden::new();
-        let red = compile("float4 effect(float2 p, uint shapes) { return float4(1, 0, 0, 1); }");
+        let red = compile(
+            "float4 effect(float2 p, uint shapes, float layer) { return float4(1, 0, 0, 1); }",
+        );
         let surface = EffectSurface::new(window.0.0, 96.0, &red).unwrap();
         for _ in 0..3 {
             let half = |frame: &EffectFrame| fill(frame, [0.0, 0.0, 1.0, 1.0], 0.5);
