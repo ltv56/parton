@@ -19,8 +19,8 @@ use crate::picker::{self, Choice, Track};
 use crate::shadow::{Shadows, scale};
 use crate::tip::Tip;
 use crate::{
-    Area, Button, Checkbox, Item, Label, Shadow, Slider, Switch, Theme, checkbox, progress, slider,
-    switch,
+    Area, Button, Checkbox, Field, Item, Label, Shadow, Slider, Switch, Theme, checkbox, field,
+    progress, slider, switch,
 };
 
 const SIDE: f32 = 15.0;
@@ -38,7 +38,7 @@ const PRESS: Spring = Spring {
 };
 
 /// How much is left of the colours of something that can't be used now.
-const PALE: f32 = 0.42;
+pub(crate) const PALE: f32 = 0.42;
 /// How long a progress line takes to get to where it is now.
 const FILL: Duration = Duration::from_millis(250);
 /// How fast a button goes down when a key presses it. With `PRESS` it gets about as small as with the mouse.
@@ -80,6 +80,8 @@ pub struct Ui<Id> {
     focus_shown: bool,
     /// The keyboard is on this window, and not on another one.
     active: bool,
+    /// The keyboard is in a field, which is a window of its own.
+    typing: bool,
     needs_frame: Cell<bool>,
     /// Goes up when there is something new to tell a screen reader.
     version: u64,
@@ -166,6 +168,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             focus: None,
             focus_shown: false,
             active: true,
+            typing: false,
             needs_frame: Cell::new(true),
             version: 0,
             next: 1,
@@ -354,6 +357,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.mouse = Some(at);
         self.slide();
         let clicked = self.over().filter(|over| self.held.as_ref() == Some(*over));
+        // A click into a field only puts the keyboard there.
+        let clicked = clicked.filter(|id| !self.fields().any(|(field, _)| field.id == **id));
         let clicked = clicked.cloned();
         self.held = None;
         self.follow_mouse(now);
@@ -511,6 +516,31 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         next
     }
 
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&Field<Id>, Area)> {
+        self.shown.iter().filter_map(|shown| match &shown.control {
+            Control::Field(field) => Some((field, shown.area)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn focus(&self) -> Option<&Id> {
+        self.focus.as_ref()
+    }
+
+    /// The user clicked into it.
+    pub(crate) fn focus_field(&mut self, id: &Id) {
+        if self.focus.as_ref() != Some(id) && self.has(id) {
+            self.set_focus(Some(id.clone()), false);
+        }
+    }
+
+    pub(crate) fn set_typing(&mut self, typing: bool) {
+        if self.typing != typing {
+            self.typing = typing;
+            self.needs_frame.set(true);
+        }
+    }
+
     fn focus_at(&self) -> Option<usize> {
         let focus = self.focus.as_ref()?;
         self.shown
@@ -531,7 +561,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.hide_tip();
         let id = self.focus.clone().filter(|_| self.held.is_none())?;
         let control = &self.find(&id)?.control;
-        if !control.is_enabled() || control.as_slider().is_some() {
+        let is_field = matches!(control, Control::Field(_));
+        if !control.is_enabled() || control.as_slider().is_some() || is_field {
             return None;
         }
         self.set_focus(Some(id.clone()), true);
@@ -587,8 +618,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         shown.map(|shown| (shown.number, &shown.control, shown.area))
     }
 
+    /// None for a field: that is a window of its own.
     pub(crate) fn focused(&self) -> Option<usize> {
-        self.find(self.focus.as_ref()?).map(|shown| shown.number)
+        let shown = self.find(self.focus.as_ref()?)?;
+        (!matches!(shown.control, Control::Field(_))).then_some(shown.number)
     }
 
     fn find(&self, id: &Id) -> Option<&Shown<Id>> {
@@ -664,7 +697,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let over = self.over().cloned();
         for shown in &mut self.shown {
             let id = shown.id();
-            if id.is_none() {
+            // a field looks the same under the mouse
+            if id.is_none() || matches!(shown.control, Control::Field(_)) {
                 continue;
             }
             let held = self.held.as_ref() == id;
@@ -726,6 +760,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 }
                 Control::Slider(_) => slider::draw(area, &shown.text, look, focused, &canvas)?,
                 Control::Progress(_) => progress::draw(area, look, &canvas)?,
+                Control::Field(field) => {
+                    let active = (self.active || self.typing) && !field.kind.disabled;
+                    let focused = active && self.focus_at() == Some(at);
+                    field::draw(area, focused, &canvas)?;
+                }
                 Control::Label(label) => shown.draw_label(label, target, theme)?,
             }
         }
@@ -819,6 +858,7 @@ impl<Id> Control<Id> {
             Control::Checkbox(checkbox) => Some(&checkbox.id),
             Control::Choice(choice) => Some(&choice.id),
             Control::Slider(slider) => Some(&slider.id),
+            Control::Field(field) => Some(&field.id),
             Control::Label(_) | Control::Progress(_) => None,
         }
     }
@@ -831,6 +871,7 @@ impl<Id> Control<Id> {
             Control::Checkbox(checkbox) => checkbox.enabled,
             Control::Choice(choice) => choice.enabled,
             Control::Slider(slider) => slider.enabled,
+            Control::Field(field) => !field.kind.disabled,
             Control::Label(_) | Control::Progress(_) => false,
         }
     }
@@ -858,7 +899,7 @@ impl<Id> Control<Id> {
             Control::Choice(Choice { chosen, .. }) => *chosen,
             Control::Slider(slider) => return slider.part(),
             Control::Progress(progress) => return progress.part(),
-            Control::Button(_) | Control::Label(_) => false,
+            Control::Button(_) | Control::Field(_) | Control::Label(_) => false,
         })
     }
 }
@@ -883,6 +924,11 @@ impl<Id> Shown<Id> {
             Control::Switch(_) => switch::SIZE,
             Control::Slider(_) => (slider::SMALLEST, slider::HEIGHT),
             Control::Progress(_) => (slider::SMALLEST, progress::HEIGHT),
+            Control::Field(field) => {
+                let more = f32::from(field.kind.lines - 1);
+                let line = self.measure_text(room, true).1;
+                (slider::SMALLEST, theme.button_height + more * line)
+            }
             Control::Checkbox(_) => {
                 let (width, height) = self.measure_text(room - checkbox::TEXT, false);
                 (width + checkbox::TEXT, height.max(checkbox::HEIGHT))
@@ -996,7 +1042,9 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
         }
         Control::Choice(choice) => (choice.text.as_str(), theme.font_size, 500, true),
         Control::Slider(slider) => (slider.text.as_str(), theme.font_size, 600, true),
-        Control::Switch(_) | Control::Progress(_) => ("", theme.font_size, 400, true),
+        Control::Switch(_) | Control::Progress(_) | Control::Field(_) => {
+            ("", theme.font_size, 400, true)
+        }
         Control::Checkbox(checkbox) => (checkbox.text.as_str(), theme.font_size, 400, false),
         Control::Label(label) => {
             let (size, weight) = if label.title {

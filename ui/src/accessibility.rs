@@ -205,6 +205,8 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node.set_max_numeric_value(100.0);
                 node
             }
+            // Windows tells about it. It is only here to keep the places of the others.
+            Control::Field(_) => Node::new(Role::TextInput),
             Control::Label(label) => {
                 let mut node = Node::new(Role::Label);
                 node.set_value(label.text.as_str());
@@ -243,6 +245,12 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
         );
         nodes.push((id, node));
     }
+    let fields = ui
+        .outline()
+        .filter(|(_, control, _)| matches!(control, Control::Field(_)));
+    let fields: Vec<_> = fields.map(|(number, ..)| NodeId(number as u64)).collect();
+    children.retain(|id| !fields.contains(id));
+    nodes.retain(|(id, _)| !fields.contains(id));
     window.set_children(children);
     nodes.push((WINDOW, window));
     TreeUpdate {

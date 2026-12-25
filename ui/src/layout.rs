@@ -4,7 +4,7 @@ use taffy::{LayoutInput, LayoutOutput, TaffyResult};
 
 use crate::picker::{self, Choice, Track};
 use crate::slider;
-use crate::{Button, Checkbox, Label, Picker, Progress, Slider, Switch};
+use crate::{Button, Checkbox, Field, Label, Picker, Progress, Slider, Switch};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -15,7 +15,7 @@ pub struct Area {
     pub bottom: f32,
 }
 
-/// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Picker`], a [`Slider`], a [`Progress`], a [`Label`] or a
+/// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Picker`], a [`Slider`], a [`Progress`], a [`Field`], a [`Label`] or a
 /// [`Group`].
 pub struct Item<Id>(What<Id>);
 
@@ -32,6 +32,7 @@ pub(crate) enum Control<Id> {
     Choice(Choice<Id>),
     Slider(Slider<Id>),
     Progress(Progress),
+    Field(Field<Id>),
     Label(Label),
 }
 
@@ -172,6 +173,12 @@ impl<Id> From<Slider<Id>> for Item<Id> {
 impl<Id> From<Progress> for Item<Id> {
     fn from(progress: Progress) -> Self {
         Self(What::Control(Control::Progress(progress)))
+    }
+}
+
+impl<Id> From<Field<Id>> for Item<Id> {
+    fn from(field: Field<Id>) -> Self {
+        Self(What::Control(Control::Field(field)))
     }
 }
 
@@ -318,7 +325,7 @@ fn node<Id: PartialEq>(
             let style = match &control {
                 Control::Label(label) => room(label.fill),
                 // from side to side in a column, and what is left in a row
-                Control::Slider(_) | Control::Progress(_) => Style {
+                Control::Slider(_) | Control::Progress(_) | Control::Field(_) => Style {
                     min_size: Size {
                         width: length(slider::SMALLEST),
                         height: auto(),

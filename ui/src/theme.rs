@@ -1,8 +1,8 @@
 use crate::Shadow;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Gdi::{
-    COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
-    COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
+    COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -50,6 +50,8 @@ pub struct Theme {
     pub main_shadows: Vec<Shadow>,
     /// Inside a box that is not ticked.
     pub field: Color,
+    /// The hint in an empty field.
+    pub hint: Color,
     /// Behind the knob of a switch that is off, and the knob. When it is on, they have the colours of the
     /// main button.
     pub track: Color,
@@ -163,6 +165,7 @@ impl Theme {
             on_accent_hover: Color::rgb(0xFFFFFF),
             main_shadows: glow(0x2F62F0),
             field: Color::rgb(0xF3F2F5),
+            hint: Color::rgb(0x5F5E68),
             track: Color::rgb(0xD3D2DA),
             handle: Color::rgb(0xFFFFFF),
             tip: Color::rgb(0x2B2B31),
@@ -197,6 +200,8 @@ impl Theme {
             on_accent_hover: system_color(COLOR_BTNTEXT),
             main_shadows: Vec::new(),
             field: system_color(COLOR_WINDOW),
+            // In the colour of a text it looks like something that the user wrote.
+            hint: system_color(COLOR_GRAYTEXT),
             track: system_color(COLOR_BTNFACE),
             knob: system_color(COLOR_BTNTEXT),
             handle: system_color(COLOR_HIGHLIGHT),
@@ -240,6 +245,7 @@ impl Theme {
             on_accent_hover: Color::rgb(0x0C0C10),
             main_shadows: glow(0x5A85F8),
             field: Color::rgb(0x17171A),
+            hint: Color::rgb(0xA3A2AC),
             track: Color::rgb(0x46464F),
             handle: Color::rgb(0x5A85F8),
             tip: Color::rgb(0x3A3A42),
