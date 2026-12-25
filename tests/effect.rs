@@ -120,6 +120,13 @@ fn frames_reach_the_screen() {
         assert_near(on_screen(130, 130), 64);
     }
 
+    // the same when the pictures have to be made again
+    let nothing = |_: &EffectFrame| Ok(());
+    assert!(surface.draw((u32::MAX, 10), &[], &[], nothing).is_err());
+    let failed = surface.draw((80, 80), &[], &[], |_| Err::<(), _>(E_FAIL.into()));
+    assert!(failed.is_err());
+    assert_near(on_screen(100, 100), 64);
+
     // a smaller frame leaves the rest of the window see-through
     surface
         .draw((40, 40), &[], &[], |frame| grey(frame, 1.0, 1.0))

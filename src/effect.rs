@@ -73,6 +73,8 @@ struct Devices {
     /// The picture is gone from the window without it.
     _target: IDCompositionTarget,
     canvas: RefCell<Option<Canvas>>,
+    /// What the window shows. Not always the chain of `canvas`: that one can be new.
+    shown: RefCell<Option<IDXGISwapChain1>>,
 }
 
 /// The pictures that Windows shows in turn, and the one to draw next.
@@ -176,6 +178,7 @@ impl EffectSurface {
         let (canvas, painted) = devices.paint(scene, paint)?;
         // SAFETY: no input. A status such as "the window is covered" is no error.
         unsafe { canvas.chain.Present(0, DXGI_PRESENT(0)) }.ok()?;
+        devices.show(&canvas.chain)?;
         Ok(painted)
     }
 }
@@ -214,6 +217,7 @@ impl Devices {
                 visual,
                 _target: target,
                 canvas: RefCell::new(None),
+                shown: RefCell::new(None),
             })
         }
     }
@@ -249,6 +253,20 @@ impl Devices {
         }
     }
 
+    /// Puts the pictures of `chain` in the window. Only after the first one is drawn: until then the window
+    /// keeps what it has.
+    fn show(&self, chain: &IDXGISwapChain1) -> Result<()> {
+        if self.shown.borrow().as_ref() != Some(chain) {
+            // SAFETY: the visual keeps the chain alive.
+            unsafe {
+                self.visual.SetContent(chain)?;
+                self.compositor.Commit()?;
+            }
+            self.shown.replace(Some(chain.clone()));
+        }
+        Ok(())
+    }
+
     fn canvas(&self, size: (u32, u32)) -> Result<Canvas> {
         // Taken out, so nothing broken stays behind when a call below fails.
         let canvas = match self.canvas.take() {
@@ -269,11 +287,6 @@ impl Devices {
             }
             None => {
                 let chain = self.chain(size)?;
-                // SAFETY: the visual keeps the chain alive.
-                unsafe {
-                    self.visual.SetContent(&chain)?;
-                    self.compositor.Commit()?;
-                }
                 self.canvas_of(chain, size)?
             }
         };
