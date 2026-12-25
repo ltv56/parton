@@ -187,7 +187,7 @@ fn drop_file(size: &mut Motion, push: &mut Motion, now: Instant) {
 }
 ```
 
-`LOOSE.faster(1.4)` takes the same way in less time.
+`LOOSE.faster(1.4)` takes the same way in less time. `speed` tells how fast a number changes right now, to stretch or blur something on its way.
 
 ### Text
 

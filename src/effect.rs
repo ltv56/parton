@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::time::Instant;
 
 use windows::Win32::Foundation::{
     D2DERR_RECREATE_TARGET, D2DERR_WRONG_STATE, E_INVALIDARG, HMODULE, HWND,
@@ -32,6 +33,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows_core::{Error, Interface, Result};
 
+use crate::frame_timer::FrameTimer;
 use crate::surface::{LeakOnExit, check_dpi};
 
 mod shader;
@@ -76,6 +78,9 @@ struct Devices {
     /// The picture is gone from the window without it.
     _target: IDCompositionTarget,
     canvas: RefCell<Option<Canvas>>,
+    timer: FrameTimer,
+    /// When the screen has the last frame.
+    on_screen: Cell<Option<Instant>>,
     /// What the window shows. Not always the chain of `canvas`: that one can be new.
     shown: RefCell<Option<IDXGISwapChain1>>,
 }
@@ -147,6 +152,9 @@ impl EffectSurface {
     /// brushes and bitmaps inside `paint`: they only work with the devices of the frame they were
     /// made in.
     ///
+    /// The screen takes one frame at a time, so a second `draw` right after the first waits for it, as
+    /// long as a frame at most. Draw once for each frame of a [`FrameTimer`] and it never does.
+    ///
     /// A `draw` inside `paint` is refused. It can come from a window message, so draw later then.
     pub fn draw<R>(
         &self,
@@ -194,10 +202,17 @@ impl EffectSurface {
                 devices
             }
         };
+        // Until then Windows still reads the picture that comes next. A graphics card would wait by
+        // itself, but WARP draws right into it, and the screen shows a frame that is not ready.
+        if let Some(on_screen) = devices.on_screen.get() {
+            devices.timer.wait_until(on_screen)?;
+        }
         let (canvas, painted) = devices.paint(scene, paint)?;
         // SAFETY: no input. A status such as "the window is covered" is no error.
         unsafe { canvas.chain.Present(0, DXGI_PRESENT(0)) }.ok()?;
         devices.show(&canvas.chain)?;
+        // Last: a new chain can miss the frame that was next before `show`.
+        devices.on_screen.set(Some(devices.timer.next_time()));
         Ok(painted)
     }
 }
@@ -232,6 +247,8 @@ impl Devices {
                 direct2d: D2D1CreateDevice(&dxgi, None)?,
                 direct3d,
                 context,
+                timer: FrameTimer::with(compositor.clone())?,
+                on_screen: Cell::new(None),
                 compositor,
                 visual,
                 _target: target,
@@ -398,10 +415,12 @@ impl EffectFrame<'_> {
 #[cfg(test)]
 mod tests {
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
 
     use super::*;
     use windows::Foundation::Numerics::Vector2;
-    use windows::Win32::Foundation::E_FAIL;
+    use windows::Win32::Foundation::{COLORREF, E_FAIL};
     use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
     use windows::Win32::Graphics::Direct2D::{
         D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -411,8 +430,12 @@ mod tests {
         D3D11_USAGE_STAGING,
     };
     use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
+    use windows::Win32::Graphics::Dwm::DwmFlush;
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DestroyWindow, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SetLayeredWindowAttributes, SetWindowPos, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows::core::w;
     use windows_text::{TextFormat, TextLayout};
@@ -443,12 +466,16 @@ mod tests {
         compile("float4 effect(float2 p, uint shapes, float layer) { return 0; }")
     }
 
-    /// A window that is never shown.
+    /// A window that is not shown, unless the test does it.
     pub(super) struct Hidden(pub(super) HWND);
 
     impl Hidden {
         pub(super) fn new() -> Self {
-            let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
+            Self::with(WINDOW_EX_STYLE(0))
+        }
+
+        fn with(style: WINDOW_EX_STYLE) -> Self {
+            let style = style | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
             let (class, title) = (w!("Static"), w!(""));
             let hwnd = unsafe {
                 CreateWindowExW(
@@ -1056,5 +1083,75 @@ mod tests {
             );
         }
         assert_eq!(surface.draw((10, 10), &[], &EVERYWHERE, |_| Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn a_frame_right_after_another_waits_for_the_screen() {
+        let window = Hidden::new();
+        let surface = EffectSurface::new(window.0.0, 96.0, &nothing()).unwrap();
+        let draw = || surface.draw((40, 30), &[], &[], |_| Ok(())).unwrap();
+        draw();
+        let start = Instant::now();
+        (0..10).for_each(|_| draw());
+        // Not even the fastest screens show ten frames in this time.
+        assert!(
+            start.elapsed() > Duration::from_millis(15),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    /// Needs a screen, and shows a window for two seconds.
+    #[test]
+    #[ignore]
+    fn the_screen_never_shows_a_frame_that_is_not_ready() {
+        const SIDE: i32 = 300;
+        // Clicks go through it.
+        let style = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE;
+        let window = Hidden::with(style);
+        unsafe {
+            SetLayeredWindowAttributes(window.0, COLORREF(0), 255, LWA_ALPHA).unwrap();
+            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            SetWindowPos(window.0, Some(HWND_TOPMOST), 0, 0, SIDE, SIDE, flags).unwrap();
+        }
+        // Black first, and white over it, so black on the screen is a frame that is not ready.
+        let black =
+            "float4 effect(float2 p, uint shapes, float layer) { return float4(0, 0, 0, 1); }";
+        let surface = EffectSurface::new(window.0.0, 96.0, &compile(black)).unwrap();
+        let size = (SIDE as u32, SIDE as u32);
+        let draw = || {
+            let all = [0.0, 0.0, SIDE as f32, SIDE as f32];
+            let white = |frame: &EffectFrame| fill(frame, all, 1.0);
+            surface.draw(size, &[], &EVERYWHERE, white).unwrap();
+        };
+        draw();
+        std::thread::sleep(Duration::from_millis(200));
+
+        let done = AtomicBool::new(false);
+        let (seen, wrong) = std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let (mut seen, mut wrong) = (0, 0);
+                let screen = unsafe { GetDC(None) };
+                while !done.load(Ordering::Relaxed) {
+                    // waits for the next frame of the screen
+                    unsafe { DwmFlush() }.unwrap();
+                    let places = (1..6).map(|i| i * SIDE / 6);
+                    let white = |at| unsafe { GetPixel(screen, at, at) } == COLORREF(0x00ff_ffff);
+                    seen += 1;
+                    wrong += u32::from(!places.into_iter().all(white));
+                }
+                unsafe { ReleaseDC(None, screen) };
+                (seen, wrong)
+            });
+            // Much more often than the screen shows a frame.
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(2) {
+                draw();
+            }
+            done.store(true, Ordering::Relaxed);
+            watcher.join().unwrap()
+        });
+        assert!(seen > 20, "{seen}");
+        assert_eq!(wrong, 0, "of {seen}");
     }
 }

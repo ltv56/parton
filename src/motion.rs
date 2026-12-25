@@ -138,6 +138,15 @@ impl Motion {
         self.at(now).0
     }
 
+    /// How fast the value changes, in units per second. For something that stretches or blurs on its way.
+    /// 0 before the time it starts.
+    pub fn speed(&self, now: Instant) -> f32 {
+        if self.start.is_some_and(|start| now < start) {
+            return 0.0;
+        }
+        self.at(now).1
+    }
+
     /// The value and the speed.
     fn at(&self, now: Instant) -> (f32, f32) {
         let Some(elapsed) = self.elapsed(now) else {
@@ -597,5 +606,33 @@ mod tests {
         // another spring does change it
         often.swing_to(100.0, SPRINGS[5], start + ms(100));
         assert_ne!(often.value(start + ms(200)), once.value(start + ms(200)));
+    }
+
+    #[test]
+    fn the_speed_is_how_fast_the_value_changes() {
+        let start = Instant::now();
+        let mut eased = Motion::new(0.0);
+        eased.ease_to(100.0, ms(400), start);
+        let mut swung = Motion::new(0.0);
+        swung.swing_to(100.0, SPRINGS[0], start);
+        for motion in [eased, swung] {
+            for at in [5, 60, 170, 333] {
+                let (before, after) = (start + ms(at - 1), start + ms(at + 1));
+                let change = (motion.value(after) - motion.value(before)) / 0.002;
+                let speed = motion.speed(start + ms(at));
+                assert!((speed - change).abs() < 2.0, "{at}: {speed} {change}");
+            }
+            assert_eq!(motion.speed(start + ms(5_000)), 0.0);
+        }
+        assert_eq!(Motion::new(7.0).speed(start), 0.0);
+    }
+
+    #[test]
+    fn there_is_no_speed_before_the_start() {
+        let start = Instant::now() + ms(100);
+        let mut motion = Motion::new(0.0);
+        motion.ease_to(100.0, ms(400), start);
+        assert_eq!(motion.speed(start - ms(1)), 0.0);
+        assert!(motion.speed(start) > 0.0);
     }
 }
