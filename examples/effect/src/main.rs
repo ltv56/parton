@@ -190,6 +190,15 @@ impl App {
 
     /// Draws everything as it is `now`.
     fn draw(&self, now: Instant) -> Result<()> {
+        self.draw_and(now, |_| Ok(()))
+    }
+
+    /// `look` gets the frame when all is drawn. The test reads its pixels there.
+    fn draw_and<R>(
+        &self,
+        now: Instant,
+        mut look: impl FnMut(&EffectFrame) -> Result<R>,
+    ) -> Result<R> {
         let (knob_x, knob_up) = (self.knob_x.get(), self.knob_up.get());
         self.drops
             .borrow_mut()
@@ -227,7 +236,10 @@ impl App {
         };
         let shapes: Vec<Shape> = shapes.iter().map(reach).collect();
         self.surface
-            .draw(self.size.get(), &params, &shapes, |frame| self.write(frame))
+            .draw(self.size.get(), &params, &shapes, |frame| {
+                self.write(frame)?;
+                look(frame)
+            })
     }
 
     fn write(&self, frame: &EffectFrame) -> Result<()> {
@@ -401,4 +413,105 @@ fn main() -> Result<()> {
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     }
     run(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_U, D2D1_PIXEL_FORMAT};
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_PROPERTIES1,
+        D2D1_MAP_OPTIONS_READ, ID2D1Bitmap,
+    };
+    use windows::core::Interface;
+
+    use super::*;
+
+    /// Every pixel of the frame as 0xAARRGGBB, top row first, with the colours multiplied by alpha.
+    fn pixels(frame: &EffectFrame) -> Result<Vec<u32>> {
+        let context: &ID2D1DeviceContext = frame.as_interface();
+        unsafe {
+            // or the copy misses what Direct2D has not drawn yet, such as the label
+            context.Flush(None, None)?;
+            let drawn: ID2D1Bitmap = context.GetTarget()?.cast()?;
+            let D2D_SIZE_U { width, height } = drawn.GetPixelSize();
+            let format: D2D1_PIXEL_FORMAT = drawn.GetPixelFormat();
+            let properties = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: format,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let copy = context.CreateBitmap(D2D_SIZE_U { width, height }, None, 0, &properties)?;
+            copy.CopyFromBitmap(None, &drawn, None)?;
+            let map = copy.Map(D2D1_MAP_OPTIONS_READ)?;
+            let rows = (0..height as usize).flat_map(|y| {
+                let row = map.bits.add(y * map.pitch as usize);
+                std::slice::from_raw_parts(row.cast::<u32>(), width as usize).to_vec()
+            });
+            let pixels = rows.collect();
+            copy.Unmap()?;
+            Ok(pixels)
+        }
+    }
+
+    #[test]
+    fn the_label_and_a_drop_are_in_the_picture() {
+        let hidden = unsafe {
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP,
+                w!("Static"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                40,
+                30,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let hidden = hidden.unwrap();
+        let app = App::new(hidden, hidden).unwrap();
+        for scale in [1.0, 1.5] {
+            let size = ((PICTURE.0 * scale) as usize, (PICTURE.1 * scale) as usize);
+            app.size.set((size.0 as u32, size.1 as u32));
+            app.surface.set_dpi(96.0 * scale).unwrap();
+            let start = Instant::now();
+            // the pixels of a part, given in units
+            let part = |now, [left, top, right, bottom]: [f32; 4]| {
+                let all = app.draw_and(now, pixels).unwrap();
+                let at = |units: f32| (units * scale) as usize;
+                let rows = all.chunks(size.0).take(at(bottom)).skip(at(top));
+                rows.flat_map(|row| row[at(left)..at(right)].to_vec())
+                    .collect::<Vec<u32>>()
+            };
+            let (left, right) = (BAR.0 - BAR_HALF, BAR.0 + BAR_HALF);
+            let in_bar = [left, BAR.1 - 12.0, right, BAR.1 + 12.0];
+            let above = [left, 20.0, right, BAR.1 - 80.0];
+
+            let bar = part(start, in_bar);
+            assert!(bar.iter().all(|pixel| pixel >> 24 >= 0xEF), "{scale}");
+            let bright = bar.iter().filter(|&pixel| pixel & 0xFF > 0xA0).count();
+            assert!(bright > 50, "the label at {scale}: {bright}");
+            assert!(part(start, above).iter().all(|&pixel| pixel == 0));
+
+            app.drops.borrow_mut().push(Drop {
+                from: BAR.0,
+                to: BAR.0,
+                speed: 500.0,
+                start,
+            });
+            let top = start + Duration::from_secs_f32(500.0 / GRAVITY);
+            let flying = part(top, above);
+            let dark = flying.iter().filter(|&pixel| pixel >> 24 >= 0xEF).count();
+            assert!(
+                dark as f32 > 100.0 * scale * scale,
+                "a drop at {scale}: {dark}"
+            );
+            app.drops.borrow_mut().clear();
+        }
+        drop(app);
+        unsafe { DestroyWindow(hidden) }.unwrap();
+    }
 }
