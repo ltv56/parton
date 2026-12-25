@@ -45,7 +45,7 @@ fn top(ui: &Ui<u32>, id: u32) -> f32 {
 
 /// Turns the wheel and waits until all stands still.
 fn wheel(ui: &mut Ui<u32>, turned: i16, now: &mut Instant) -> bool {
-    let turned = ui.mouse_wheel(turned, *now);
+    let turned = ui.mouse_wheel((40.0, 150.0), turned, *now);
     *now += SECOND;
     ui.tick(*now);
     turned
@@ -89,7 +89,7 @@ fn the_wheel_moves_what_is_in_it() {
     assert_eq!(top(&ui, 0), 36.0);
     // a touchpad
     for _ in 0..4 {
-        ui.mouse_wheel(-30, now);
+        ui.mouse_wheel((40.0, 150.0), -30, now);
     }
     assert_eq!(top(&ui, 0), 36.0 - step);
     for _ in 0..40 {
@@ -97,11 +97,8 @@ fn the_wheel_moves_what_is_in_it() {
     }
     assert_eq!(ui.area(&19).unwrap().bottom, 264.0);
     assert!(!wheel(&mut ui, -120, &mut now), "it is at the end");
-    // It is not under the mouse.
-    ui.mouse_moved(Some((10.0, 10.0)), now);
-    assert!(!wheel(&mut ui, 120, &mut now));
-    ui.mouse_moved(None, now);
-    assert!(!wheel(&mut ui, 120, &mut now));
+    assert!(!ui.mouse_wheel((10.0, 10.0), 120, now), "it is not there");
+    ui.tick(now + SECOND);
     assert_eq!(ui.area(&19).unwrap().bottom, 264.0);
 }
 
@@ -120,7 +117,7 @@ fn it_glides_there_and_asks_for_frames() {
     let start = shown + SECOND;
     draw(&mut ui, start);
     assert!(!ui.needs_frame());
-    ui.mouse_wheel(-120, start);
+    ui.mouse_wheel((40.0, 150.0), -120, start);
     let mut places = vec![top(&ui, 0)];
     let mut waits = Vec::new();
     for frame in 1..=40 {
@@ -168,7 +165,7 @@ fn what_comes_under_the_mouse_lights_up() {
     };
     let before = lit(&mut ui, now);
     assert_eq!(before.len(), 1);
-    ui.mouse_wheel(-240, now);
+    ui.mouse_wheel((40.0, 150.0), -240, now);
     now += SECOND;
     let after = lit(&mut ui, now);
     assert_eq!(after.len(), 1);
@@ -180,7 +177,6 @@ fn it_is_cut_off_at_its_edges() {
     let mut now = Instant::now();
     let empty = Group::column().with(Group::column().padding(36.0).with(list(20).scroll(LIST)));
     let mut ui = window(empty, now);
-    ui.mouse_moved(Some((40.0, 150.0)), now);
     ui.set_theme(two_colours(), now);
     for _ in 0..2 {
         let picture = draw(&mut ui, now);
@@ -200,7 +196,7 @@ fn it_stays_there_when_the_app_shows_it_again() {
     ui.show(content(30), now);
     assert_eq!(top(&ui, 0), there);
     // on its way
-    ui.mouse_wheel(-120, now);
+    ui.mouse_wheel((40.0, 150.0), -120, now);
     ui.show(content(30), now);
     ui.tick(now + SECOND);
     assert!(top(&ui, 0) < there);
@@ -264,7 +260,6 @@ fn a_card_stays_and_its_content_moves() {
     let mut now = Instant::now();
     let card = list(20).card().padding(8.0).scroll(LIST);
     let mut ui = window(Group::column().padding(36.0).with(card), now);
-    ui.mouse_moved(Some((40.0, 150.0)), now);
     let theme = Theme {
         card: Color::rgb(0xFF0000),
         card_shine: Color::rgb(0).with_alpha(0.0),
@@ -468,7 +463,7 @@ fn it_goes_to_what_has_the_keyboard() {
         assert!(is_seen(&ui, id), "{id}");
     }
     // One that is cut off stays so when the mouse clicks it.
-    ui.mouse_wheel(-30, now);
+    ui.mouse_wheel((40.0, 150.0), -30, now);
     let there = top(&ui, 0);
     let cut = click(&mut ui, 37.0, now).unwrap();
     assert!(top(&ui, cut) < 36.0);

@@ -395,20 +395,17 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             .rposition(|scroll| scroll.is_on_bar(mouse))
     }
 
-    /// For `WM_MOUSEWHEEL`, with the upper half of its `wparam`. True when there is something to scroll under the
-    /// mouse. It takes a moment to get there: call [`tick`](Self::tick) before each frame.
-    pub fn mouse_wheel(&mut self, turned: i16, now: Instant) -> bool {
-        let Some(mouse) = self
-            .mouse
-            .filter(|_| self.held.is_none() && self.bar.is_none())
-        else {
+    /// For `WM_MOUSEWHEEL`, with the upper half of its `wparam`. Windows tells the place on the screen, so take it
+    /// through `ScreenToClient` first. True when there is something to scroll. It takes a moment to get there: call [`tick`](Self::tick) before each frame.
+    pub fn mouse_wheel(&mut self, at: (f32, f32), turned: i16, now: Instant) -> bool {
+        if self.held.is_some() || self.bar.is_some() {
             return false;
-        };
+        }
         // the innermost one first, and at its end the one around it
         let mut next = self
             .scrolls
             .iter()
-            .rposition(|scroll| scroll.window.contains(mouse));
+            .rposition(|scroll| scroll.window.contains(at));
         while let Some(at) = next {
             if self.scrolls[at].wheel(turned, now) {
                 self.hide_tip();
@@ -482,7 +479,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.bar = None;
         let clicked = self.over().filter(|over| self.held.as_ref() == Some(*over));
         // A click into a field only puts the keyboard there.
-        let clicked = clicked.filter(|id| !self.fields().any(|(field, _)| field.id == **id));
+        let clicked = clicked.filter(|id| !self.fields().any(|(field, ..)| field.id == **id));
         let clicked = clicked.cloned();
         self.held = None;
         self.follow_mouse(now);
@@ -666,9 +663,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         }
     }
 
-    pub(crate) fn fields(&self) -> impl Iterator<Item = (&Field<Id>, Area)> {
+    /// With the place of each one, and the part of the window where it is seen.
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&Field<Id>, Area, Option<Area>)> {
         self.shown.iter().filter_map(|shown| match &shown.control {
-            Control::Field(field) => Some((field, shown.area)),
+            Control::Field(field) => Some((field, shown.area, shown.window)),
             _ => None,
         })
     }
@@ -682,6 +680,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         if self.focus.as_ref() != Some(id) && self.has(id) {
             self.set_focus(Some(id.clone()), false);
         }
+    }
+
+    /// The user writes there, but it may be scrolled away.
+    pub(crate) fn show_focus(&mut self) {
+        self.reveal = true;
+        self.needs_frame.set(true);
     }
 
     pub(crate) fn set_typing(&mut self, typing: bool) {
