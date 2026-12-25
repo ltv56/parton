@@ -56,7 +56,7 @@ impl Surface {
             factory,
         };
         Ok(Self {
-            d2d: LeakOnExit(ManuallyDrop::new(d2d)),
+            d2d: LeakOnExit::new(d2d),
             alpha,
             dpi: Cell::new(dpi),
         })
@@ -132,8 +132,14 @@ impl Surface {
 /// Keeps its value alive when the process is exiting.
 ///
 /// The thread locals of the main thread are dropped after Windows has stopped all other threads.
-/// Releasing Direct2D that late crashes the process, and Windows takes the memory back anyway.
-struct LeakOnExit<T>(ManuallyDrop<T>);
+/// Releasing Direct2D or Direct3D that late crashes the process, and Windows takes the memory back anyway.
+pub(crate) struct LeakOnExit<T>(ManuallyDrop<T>);
+
+impl<T> LeakOnExit<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(ManuallyDrop::new(value))
+    }
+}
 
 impl<T> Deref for LeakOnExit<T> {
     type Target = T;
@@ -193,7 +199,7 @@ fn is_lost(error: &Error) -> bool {
 }
 
 /// `SetDpi` reports no error: it turns 0 into 96, ignores a negative DPI and keeps infinity.
-fn check_dpi(dpi: f32) -> Result<()> {
+pub(crate) fn check_dpi(dpi: f32) -> Result<()> {
     if dpi.is_finite() && dpi > 0.0 {
         Ok(())
     } else {
