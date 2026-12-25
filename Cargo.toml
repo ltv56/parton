@@ -1,3 +1,6 @@
+[workspace]
+members = ["shader"]
+
 [package]
 name = "parton"
 version = "0.1.0"
@@ -26,6 +29,7 @@ windows = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
+parton-shader = { path = "shader" }
 windows = { version = "0.101", features = [
     "Foundation_Numerics",
     "Win32_Graphics_Dwm",

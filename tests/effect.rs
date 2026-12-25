@@ -48,6 +48,11 @@ impl Drop for Window {
     }
 }
 
+/// An effect that leaves the whole frame transparent.
+fn nothing() -> Vec<u8> {
+    parton_shader::compile("float4 effect(float2 p) { return 0; }", "test").unwrap()
+}
+
 fn grey(frame: &EffectFrame, level: f32, alpha: f32) -> Result<()> {
     let color = D2D1_COLOR_F {
         r: level,
@@ -81,19 +86,21 @@ fn assert_near(seen: i32, want: i32) {
 #[ignore = "shows two small windows for a moment and reads the screen"]
 fn frames_reach_the_screen() {
     let (below, above) = (Window::shown(80), Window::shown(80));
-    let black = EffectSurface::new(below.0.0, 96.0).unwrap();
-    black.draw((80, 80), |frame| grey(frame, 0.0, 1.0)).unwrap();
-    let surface = EffectSurface::new(above.0.0, 96.0).unwrap();
+    let black = EffectSurface::new(below.0.0, 96.0, &nothing()).unwrap();
+    black
+        .draw((80, 80), &[], |frame| grey(frame, 0.0, 1.0))
+        .unwrap();
+    let surface = EffectSurface::new(above.0.0, 96.0, &nothing()).unwrap();
     for (level, alpha, want) in [(1.0, 0.5, 128), (1.0, 1.0, 255), (0.25, 1.0, 64)] {
         surface
-            .draw((80, 80), |frame| grey(frame, level, alpha))
+            .draw((80, 80), &[], |frame| grey(frame, level, alpha))
             .unwrap();
         assert_near(on_screen(100, 100), want);
     }
 
     // a failed frame leaves the last one, also when it had another size
     for size in [80, 40] {
-        let failed = surface.draw((size, size), |frame| {
+        let failed = surface.draw((size, size), &[], |frame| {
             grey(frame, 1.0, 1.0)?;
             Err::<(), _>(E_FAIL.into())
         });
@@ -104,13 +111,13 @@ fn frames_reach_the_screen() {
 
     // a smaller frame leaves the rest of the window see-through
     surface
-        .draw((40, 40), |frame| grey(frame, 1.0, 1.0))
+        .draw((40, 40), &[], |frame| grey(frame, 1.0, 1.0))
         .unwrap();
     assert_near(on_screen(70, 70), 255);
     assert_near(on_screen(130, 130), 0);
     // and a bigger one shows only what fits
     surface
-        .draw((200, 200), |frame| grey(frame, 0.5, 1.0))
+        .draw((200, 200), &[], |frame| grey(frame, 0.5, 1.0))
         .unwrap();
     assert_near(on_screen(130, 130), 128);
 

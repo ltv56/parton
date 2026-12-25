@@ -6,9 +6,17 @@ version = 4
 name = "parton"
 version = "0.1.0"
 dependencies = [
+ "parton-shader",
  "windows",
  "windows-core",
  "windows-text",
+]
+
+[[package]]
+name = "parton-shader"
+version = "0.1.0"
+dependencies = [
+ "windows-link",
 ]
 
 [[package]]
