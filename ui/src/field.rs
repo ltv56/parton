@@ -18,8 +18,15 @@ const GLOW: f32 = 4.0;
 #[derive(Clone, Debug)]
 pub struct Field<Id> {
     pub(crate) id: Id,
+    pub(crate) kind: Kind,
+}
+
+/// Everything that the edit control has to know.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Kind {
     pub(crate) name: String,
     pub(crate) hint: String,
+    pub(crate) password: bool,
 }
 
 impl<Id> Field<Id> {
@@ -28,15 +35,25 @@ impl<Id> Field<Id> {
     pub fn new(id: Id, name: impl Into<String>) -> Self {
         Self {
             id,
-            name: name.into(),
-            hint: String::new(),
+            kind: Kind {
+                name: name.into(),
+                hint: String::new(),
+                password: false,
+            },
         }
     }
 
     /// Pale words in an empty field, such as "Search". They go away with the first letter, so what the user has
     /// to know belongs into a label.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
-        self.hint = hint.into();
+        self.kind.hint = hint.into();
+        self
+    }
+
+    /// Shows dots instead of letters. Screen readers don't say what is written either, and nobody can copy it. To let
+    /// the user look at it for a moment, leave it out for that long.
+    pub fn password(mut self) -> Self {
+        self.kind.password = true;
         self
     }
 }

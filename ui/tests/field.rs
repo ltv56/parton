@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, GetDC, InvalidateRect, MapWindowPoints, ReleaseDC, SRCCOPY, UpdateWindow,
 };
-use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::Controls::{EM_GETPASSWORDCHAR, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
 };
@@ -420,4 +420,32 @@ fn a_hint_is_there_until_something_is_written() {
     assert_eq!(seen(), 0x0000FF);
     show(&mut app, "");
     assert_eq!(seen(), 0);
+}
+
+#[test]
+fn a_password_is_not_shown() {
+    let mut app = App::new();
+    let edit = app.edits()[0];
+    let show = |app: &mut App, field: Field<u32>| {
+        app.ui.show(field, Instant::now());
+        app.run();
+        unsafe { SendMessageW(edit, EM_GETPASSWORDCHAR, None, None) }.0
+    };
+    app.write(edit, "bí mật");
+    assert_eq!(
+        show(&mut app, Field::new(1, "Mật khẩu").password()),
+        '●' as isize
+    );
+    assert_eq!(app.fields.text(&1), "bí mật");
+    let dots = picture(edit).pixels().to_vec();
+    app.fields.set_text(&1, "khác ừ");
+    assert!(
+        picture(edit).pixels() == dots,
+        "the letters can be told apart"
+    );
+    // for a look at it
+    assert_eq!(show(&mut app, Field::new(1, "Mật khẩu")), 0);
+    assert!(picture(edit).pixels() != dots);
+    assert_eq!(app.edits(), [edit]);
+    assert_eq!(app.fields.text(&1), "khác ừ");
 }

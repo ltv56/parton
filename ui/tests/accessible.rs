@@ -40,6 +40,7 @@ const TAB: u32 = WM_APP + 2;
 const PICK: u32 = WM_APP + 3;
 const SLIDE: u32 = WM_APP + 4;
 const WRITE: u32 = WM_APP + 5;
+const HIDE: u32 = WM_APP + 6;
 
 struct App {
     ui: Ui<&'static str>,
@@ -125,6 +126,14 @@ unsafe extern "system" fn wnd_proc(
                     .with(Button::new("cancel", "Cancel"));
                 app.ui.show(row, Instant::now());
                 app.fields.set_text(&"name", "Ann");
+            });
+        }
+        HIDE => {
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+            with_app(|app| {
+                app.ui
+                    .show(Field::new("word", "Password").password(), Instant::now());
+                app.fields.set_text(&"word", "secret");
             });
         }
         TAB => {
@@ -398,11 +407,8 @@ fn a_screen_reader_moves_a_slider_and_reads_a_progress() {
     }));
 }
 
-#[test]
-fn a_screen_reader_reads_and_writes_a_field() {
-    let (window, client) = (Window::new(), automation());
-    window.post(WRITE);
-    let field = || unsafe {
+fn field(client: &IUIAutomation, window: &Window) -> IUIAutomationElement {
+    let find = || unsafe {
         let root = client.ElementFromHandle(window.hwnd()).unwrap();
         let all = client.CreateTrueCondition().unwrap();
         let found = root.FindAll(TreeScope_Descendants, &all).unwrap();
@@ -410,8 +416,15 @@ fn a_screen_reader_reads_and_writes_a_field() {
             .filter_map(|at| found.GetElement(at).ok())
             .find(|element| element.CurrentControlType() == Ok(UIA_EditControlTypeId))
     };
-    assert!(soon(|| field().is_some()));
-    let field = field().unwrap();
+    assert!(soon(|| find().is_some()));
+    find().unwrap()
+}
+
+#[test]
+fn a_screen_reader_reads_and_writes_a_field() {
+    let (window, client) = (Window::new(), automation());
+    window.post(WRITE);
+    let field = field(&client, &window);
     assert_eq!(name(&field), "Your name");
     let text: IUIAutomationValuePattern =
         unsafe { field.GetCurrentPatternAs(UIA_ValuePatternId) }.unwrap();
@@ -423,6 +436,21 @@ fn a_screen_reader_reads_and_writes_a_field() {
     let mut names: Vec<_> = all.iter().map(|(name, _)| name.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, ["", "Cancel", "Save"]);
+}
+
+#[test]
+fn a_screen_reader_does_not_read_a_password() {
+    let (window, client) = (Window::new(), automation());
+    window.post(HIDE);
+    let field = field(&client, &window);
+    assert!(soon(|| name(&field) == "Password"));
+    assert!(soon(|| unsafe { field.CurrentIsPassword() }
+        .unwrap()
+        .as_bool()));
+    let text =
+        unsafe { field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) };
+    let text = text.and_then(|text| unsafe { text.CurrentValue() });
+    assert!(text.is_err() || text.is_ok_and(|text| text.is_empty()));
 }
 
 #[test]

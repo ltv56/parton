@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::EM_SETMARGINS;
+use windows::Win32::UI::Controls::{EM_GETPASSWORDCHAR, EM_SETMARGINS, EM_SETPASSWORDCHAR};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, w};
 
-use crate::field::SIDE;
+use crate::field::{Kind, SIDE};
 use crate::{Area, Color, Theme, Ui};
 
 /// The texts of the [`Field`](crate::Field)s in a window.
@@ -78,8 +78,7 @@ struct Input {
     edit: Cell<HWND>,
     /// Nobody sees it. Windows takes the name of an edit control from the text before it.
     label: Cell<HWND>,
-    name: RefCell<String>,
-    hint: RefCell<String>,
+    kind: RefCell<Kind>,
     /// The window procedure that it had before.
     procedure: Cell<WNDPROC>,
     /// The text until the edit control is there.
@@ -150,11 +149,9 @@ impl<Id: Clone + PartialEq> Fields<Id> {
             let place = place(*area, dpi as f32 / 96.0, style.line);
             let old = input.style.borrow().clone();
             let same = old.is_some_and(|old| Rc::ptr_eq(&old, &style));
-            let same = same && *input.name.borrow() == field.name;
-            let same = same && *input.hint.borrow() == field.hint;
+            let same = same && *input.kind.borrow() == field.kind;
             if !same || input.placed.get() != place {
-                input.name.replace(field.name.clone());
-                input.hint.replace(field.hint.clone());
+                input.kind.replace(field.kind.clone());
                 changes.push(Change::Place(input, place, style.clone()));
             }
         }
@@ -206,8 +203,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
             host: Cell::default(),
             edit: Cell::default(),
             label: Cell::default(),
-            name: RefCell::default(),
-            hint: RefCell::default(),
+            kind: RefCell::default(),
             procedure: Cell::new(None),
             text: RefCell::default(),
             quiet: Cell::new(false),
@@ -302,8 +298,15 @@ impl Input {
                 let both = WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize);
                 SendMessageW(edit, EM_SETMARGINS, Some(both), Some(LPARAM(0)));
             }
-            let name = HSTRING::from(self.name.borrow().as_str());
+            let (name, password) = {
+                let kind = self.kind.borrow();
+                (HSTRING::from(kind.name.as_str()), kind.password)
+            };
             let _ = SetWindowTextW(self.label.get(), &name);
+            let letter = WPARAM(if password { DOT } else { 0 });
+            if SendMessageW(edit, EM_GETPASSWORDCHAR, None, None).0 as usize != letter.0 {
+                SendMessageW(edit, EM_SETPASSWORDCHAR, Some(letter), None);
+            }
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
             let _ = SetWindowPos(host, None, place.left, place.top, width, height, flags);
             let _ = ShowWindow(host, SW_SHOWNA);
@@ -434,7 +437,7 @@ impl Input {
             let (to, parts) = (WPARAM(picture.0 as usize), LPARAM(PRF_CLIENT as isize));
             CallWindowProcW(self.procedure.get(), edit, WM_PRINTCLIENT, to, parts);
             // for no letters at all DrawTextW reads what it should not
-            let mut hint: Vec<_> = self.hint.borrow().encode_utf16().collect();
+            let mut hint: Vec<_> = self.kind.borrow().hint.encode_utf16().collect();
             if let Some(style) = &*self.style.borrow()
                 && !hint.is_empty()
                 && GetWindowTextLengthW(edit) == 0
@@ -532,6 +535,9 @@ fn place(area: Area, scale: f32, line: i32) -> RECT {
     }
 }
 
+/// For each letter of a password.
+const DOT: usize = '●' as usize;
+
 const HOST: windows::core::PCWSTR = w!("PartonField");
 
 fn instance() -> HINSTANCE {
@@ -582,7 +588,7 @@ unsafe extern "system" fn host_procedure(
                 match (wparam.0 >> 16) as u32 {
                     EN_CHANGE => {
                         // The edit control only paints its letters, and there may be a hint under them.
-                        if !input.hint.borrow().is_empty() {
+                        if !input.kind.borrow().hint.is_empty() {
                             let _ = InvalidateRect(Some(input.edit.get()), None, false);
                         }
                         if !input.quiet.get() {
