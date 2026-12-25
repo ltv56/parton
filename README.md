@@ -8,8 +8,8 @@ Parton is a toolkit, not a framework. Your app keeps its window, its message loo
 
 ## What is not there yet
 
-- Buttons, text fields, lists and layout. You draw them yourself with Direct2D.
-- Accessibility. A screen reader finds nothing in a picture, so an app has to describe its controls to Windows by itself.
+- Text fields, lists and layout. There is only a button so far, in the crate `parton-ui`. The rest you draw yourself with Direct2D.
+- Accessibility for what you draw yourself. A screen reader finds nothing in a picture. It does find the controls of `parton-ui`.
 - Parts for apps that talk to each other, and tools to test an app from the outside. Both are planned.
 
 It is tested on Windows 11 and on the Windows Server of GitHub Actions. Nobody has tried it on Windows 10 yet.
@@ -233,6 +233,16 @@ fn label(frame: &Frame, text: &str, brush: &ID2D1Brush) {
 It uses the language of the user to choose between Chinese and Japanese glyphs. Call `with_locale` when the language of the text is known.
 
 It panics instead of returning errors: on a negative width, so clamp the width of a shrinking window at 0, and when DirectWrite fails, for example on a Windows older than 10 version 1703. A panic in a window procedure ends the process.
+
+## Controls
+
+`parton-ui` is a crate of its own, so an app that only draws does not pay for it. You say which buttons there are, pass on what the mouse and the keyboard do, and get back the `id` of the one that was clicked. It keeps the small things: what is under the mouse, what has the focus, what is still moving.
+
+It follows the light, dark or contrast theme of Windows, or takes colours and sizes of your own. Screen readers find the buttons through [AccessKit](https://github.com/AccessKit/accesskit). To try it, and to see how it fits into a message loop:
+
+```sh
+cargo run -p parton-ui --example controls
+```
 
 ## Security
 
