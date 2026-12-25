@@ -16,7 +16,7 @@ mod system;
 pub use effect::{EffectFrame, EffectSurface, Shape};
 pub use frame_timer::FrameTimer;
 pub use layered::LayeredSurface;
-pub use motion::Motion;
+pub use motion::{Motion, Spring};
 pub use surface::{Frame, Surface};
 pub use system::animations_enabled;
 

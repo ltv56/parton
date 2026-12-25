@@ -50,8 +50,8 @@ cargo run --release -p effect-example
 ```
 
 - A bar appears at the bottom of the main screen, with a soft shadow, and the window you were typing in keeps the focus.
-- Move the mouse over the bar. A knob comes up, follows the mouse and melts into the bar.
-- Click it a few times, fast. Drops fly up, melt together where they meet, and fall back. Nothing flickers.
+- Move the mouse over the bar. A knob comes up, swings a little, follows the mouse and melts into the bar.
+- Click it a few times, fast. The knob dips, and drops fly up, melt together where they meet, and fall back. Nothing flickers.
 - A click right above the bar, or on its shadow, reaches the window below. So does a click on a drop.
 - Leave it alone. The process takes no CPU time.
 - Change the scaling in the settings of Windows. The bar gets the new size, and its edges and text stay sharp.
