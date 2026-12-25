@@ -7,6 +7,8 @@
 mod accessibility;
 mod button;
 mod checkbox;
+mod field;
+mod fields;
 mod label;
 mod layout;
 mod picker;
@@ -21,6 +23,8 @@ mod ui;
 pub use accessibility::{Accessibility, Answer, Events};
 pub use button::Button;
 pub use checkbox::Checkbox;
+pub use field::Field;
+pub use fields::{FieldChanges, FieldEvent, Fields};
 pub use label::Label;
 pub use layout::{Area, Group, Item};
 pub use picker::Picker;

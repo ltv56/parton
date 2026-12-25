@@ -1,7 +1,6 @@
 //! Looks at a window the way a screen reader does, with UI Automation, from another thread.
 
 use std::cell::RefCell;
-use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -9,11 +8,10 @@ use std::time::{Duration, Instant};
 use parton_ui::{
     Accessibility, Button, Checkbox, Group, Label, Picker, Progress, Slider, Switch, Theme, Ui,
 };
-use windows::Win32::Foundation::{GENERIC_ALL, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
-use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, HDESK, SetThreadDesktop};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement6,
     IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
@@ -29,7 +27,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_GETOBJECT,
     WNDCLASSW, WS_POPUP,
 };
-use windows::core::{HSTRING, Interface, w};
+use windows::core::{Interface, w};
+
+#[path = "desktop/mod.rs"]
+mod desktop;
+use desktop::own_desktop;
 
 const ASKED: u32 = WM_APP;
 const RENAME: u32 = WM_APP + 1;
@@ -124,20 +126,6 @@ unsafe extern "system" fn wnd_proc(
         events.raise();
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-}
-
-/// A desktop of its own for all tests here. On the one of the user a window that takes the focus would
-/// take the keyboard away from the window that the user works in.
-fn own_desktop() {
-    static DESKTOP: OnceLock<isize> = OnceLock::new();
-    let desktop = DESKTOP.get_or_init(|| {
-        let name = HSTRING::from(format!("parton-test-{}", std::process::id()));
-        let all = GENERIC_ALL.0;
-        // SAFETY: the name outlives the call. The desktop goes away with the process.
-        let made = unsafe { CreateDesktopW(&name, None, None, Default::default(), all, None) };
-        made.unwrap().0 as isize
-    });
-    unsafe { SetThreadDesktop(HDESK(*desktop as _)) }.unwrap();
 }
 
 /// A window that nobody sees, with two buttons.

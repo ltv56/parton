@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
 use parton_ui::{
-    Accessibility, Button, Checkbox, Group, Key, Label, Picker, Progress, Slider, Switch, Theme, Ui,
+    Accessibility, Button, Checkbox, Field, FieldEvent, Fields, Group, Key, Label, Picker,
+    Progress, Slider, Switch, Theme, Ui,
 };
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
@@ -51,12 +52,14 @@ enum Id {
     Normal,
     Large,
     Corners,
+    Name,
 }
 
 struct App {
     surface: Surface,
     ui: Ui<Id>,
     accessibility: Accessibility,
+    fields: Fields<Id>,
     saved: u32,
     /// Which size of text is chosen.
     size: Id,
@@ -79,6 +82,7 @@ impl App {
             surface: Surface::new(dpi)?,
             ui: Ui::new(theme()),
             accessibility: Accessibility::new(hwnd.0, ASKED),
+            fields: Fields::new(hwnd.0),
             saved: 0,
             size: Id::Normal,
             corners: Theme::light().button_radius,
@@ -119,6 +123,14 @@ impl App {
             .gap(16.0)
             .with(Label::new("Round corners").one_line())
             .with(corners);
+        let name = self.fields.text(&Id::Name);
+        let mut hello = Group::row()
+            .gap(16.0)
+            .with(Label::new("Your name").one_line())
+            .with(Field::new(Id::Name));
+        if !name.is_empty() {
+            hello = hello.with(Label::new(format!("Hi, {name}!")).one_line());
+        }
         let content = Group::column()
             .padding(24.0)
             .gap(12.0)
@@ -132,7 +144,8 @@ impl App {
             .with(count)
             .with(size)
             .with(corners)
-            .with(Progress::new("Saved of 40", self.saved as f32 / 40.0));
+            .with(Progress::new("Saved of 40", self.saved as f32 / 40.0))
+            .with(hello);
         self.ui.show(content, Instant::now());
     }
 
@@ -212,6 +225,14 @@ fn paint(hwnd: HWND) {
         eprintln!("paint failed: {e}");
     }
     let _ = unsafe { EndPaint(hwnd, &ps) };
+    // The size may be new, and while the user drags the edge of the window the loop below does not run.
+    place_fields();
+}
+
+fn place_fields() {
+    if let Some(changes) = with_app(|app| app.fields.update(&mut app.ui)).flatten() {
+        changes.apply();
+    }
 }
 
 fn clicked(hwnd: HWND, id: Id) {
@@ -227,7 +248,7 @@ fn clicked(hwnd: HWND, id: Id) {
             follow_theme(hwnd);
         }
         // The user let go of it. An app can save the value now.
-        Id::Corners => {}
+        Id::Corners | Id::Name => {}
         Id::Count => {
             with_app(|app| {
                 app.uncounted = !app.uncounted;
@@ -395,6 +416,13 @@ fn run(hwnd: HWND) -> Result<()> {
             with_app(|app| app.corners = value as f32);
             follow_theme(hwnd);
         }
+        place_fields();
+        while let Some((_, event)) = with_app(|app| app.fields.event()).flatten() {
+            with_app(App::show);
+            if event == FieldEvent::Entered {
+                clicked(hwnd, Id::Save);
+            }
+        }
         let events = with_app(|app| app.accessibility.update(&app.ui)).flatten();
         if let Some(events) = events {
             events.raise();
@@ -451,7 +479,7 @@ fn main() -> Result<()> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (420.0 * scale) as i32,
-            (424.0 * scale) as i32,
+            (472.0 * scale) as i32,
             None,
             None,
             Some(instance),

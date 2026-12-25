@@ -1,0 +1,386 @@
+//! Text fields: real edit controls in a window on a desktop that nobody sees.
+
+use std::time::Instant;
+
+use parton::{Frame, Surface};
+use parton_ui::{Button, Color, Field, FieldEvent, Fields, Group, Theme, Ui};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, GetDC, InvalidateRect, MapWindowPoints, ReleaseDC, SRCCOPY, UpdateWindow,
+};
+use windows::Win32::UI::Controls::EM_SETSEL;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetClientRect,
+    IsWindow, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, SW_SHOW,
+    SendMessageW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CHAR, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WNDCLASSW, WS_POPUP,
+};
+use windows::core::w;
+
+#[path = "../../tests/bitmap/mod.rs"]
+mod bitmap;
+#[path = "desktop/mod.rs"]
+mod desktop;
+use bitmap::Bitmap;
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+struct App {
+    hwnd: HWND,
+    ui: Ui<u32>,
+    fields: Fields<u32>,
+    /// The keys that the window itself got.
+    keys: Vec<VIRTUAL_KEY>,
+}
+
+impl App {
+    /// The fields 1 and 2 with the button 3 between them.
+    fn new() -> Self {
+        desktop::own_desktop();
+        let hwnd = unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                lpszClassName: w!("PartonFieldTest"),
+                ..Default::default()
+            };
+            // the second test finds it registered
+            RegisterClassW(&class);
+            let (style, name) = (WINDOW_EX_STYLE::default(), class.lpszClassName);
+            let window = CreateWindowExW(
+                style, name, None, WS_POPUP, 0, 0, 300, 200, None, None, None, None,
+            );
+            window.unwrap()
+        };
+        let mut ui = Ui::new(Theme::dark());
+        ui.set_size((300.0, 200.0), Instant::now());
+        let mut app = Self {
+            fields: Fields::new(hwnd.0),
+            hwnd,
+            ui,
+            keys: Vec::new(),
+        };
+        app.show(&[1, 2]);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetFocus(Some(hwnd));
+        }
+        app.run();
+        app
+    }
+
+    fn show(&mut self, fields: &[u32]) {
+        let mut column = Group::column().padding(20.0);
+        for id in fields {
+            column = column.with(Field::new(*id));
+            if *id == 1 {
+                column = column.with(Button::new(3, "Lưu"));
+            }
+        }
+        self.ui.show(column, Instant::now());
+    }
+
+    /// What the loop of an app does.
+    fn run(&mut self) {
+        let mut message = MSG::default();
+        loop {
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                if message.message == WM_KEYDOWN && message.hwnd == self.hwnd {
+                    self.keys.push(VIRTUAL_KEY(message.wParam.0 as u16));
+                }
+                unsafe {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            match self.fields.update(&mut self.ui) {
+                Some(changes) => changes.apply(),
+                None => return,
+            }
+        }
+    }
+
+    /// The edit controls, from top to bottom.
+    fn edits(&self) -> Vec<HWND> {
+        let mut edits = Vec::new();
+        let mut host = None;
+        while let Ok(next) =
+            unsafe { FindWindowExW(Some(self.hwnd), host, w!("PartonField"), None) }
+        {
+            edits.push(unsafe { FindWindowExW(Some(next), None, w!("EDIT"), None) }.unwrap());
+            host = Some(next);
+        }
+        edits.sort_by_key(|edit| self.place(*edit).top);
+        edits
+    }
+
+    /// In the window.
+    fn place(&self, edit: HWND) -> RECT {
+        let mut place = RECT::default();
+        unsafe {
+            GetClientRect(edit, &mut place).unwrap();
+            let points = std::slice::from_raw_parts_mut((&raw mut place).cast::<POINT>(), 2);
+            MapWindowPoints(Some(edit), Some(self.hwnd), points);
+        }
+        place
+    }
+
+    fn write(&mut self, edit: HWND, text: &str) {
+        for part in text.encode_utf16() {
+            unsafe { PostMessageW(Some(edit), WM_CHAR, WPARAM(part.into()), LPARAM(1)) }.unwrap();
+        }
+        self.run();
+    }
+
+    fn key(&mut self, edit: HWND, key: VIRTUAL_KEY) {
+        let key = WPARAM(key.0.into());
+        unsafe { PostMessageW(Some(edit), WM_KEYDOWN, key, LPARAM(1)) }.unwrap();
+        self.run();
+    }
+
+    fn click(&mut self, id: u32) -> Option<u32> {
+        let area = self.ui.area(&id).unwrap();
+        // on the frame, beside the text
+        let at = (area.left + 4.0, area.top + 4.0);
+        assert!(self.ui.mouse_down(at, Instant::now()));
+        let clicked = self.ui.mouse_up(at, Instant::now());
+        self.run();
+        clicked
+    }
+
+    fn events(&mut self) -> Vec<(u32, FieldEvent)> {
+        std::iter::from_fn(|| self.fields.event()).collect()
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+fn focus() -> HWND {
+    unsafe { GetFocus() }
+}
+
+#[test]
+fn the_app_hears_what_the_user_writes() {
+    let mut app = App::new();
+    let edits = app.edits();
+    assert_eq!(app.events(), []);
+    app.write(edits[0], "Tiếng Việt 日本");
+    app.write(edits[1], "x");
+    assert_eq!(
+        app.events(),
+        [(1, FieldEvent::Changed), (2, FieldEvent::Changed)]
+    );
+    assert_eq!(app.fields.text(&1), "Tiếng Việt 日本");
+    assert_eq!(app.fields.text(&2), "x");
+    assert_eq!(app.fields.text(&7), "");
+    app.key(edits[0], VK_RETURN);
+    assert_eq!(app.events(), [(1, FieldEvent::Entered)]);
+    assert_eq!(app.fields.text(&1), "Tiếng Việt 日本");
+}
+
+#[test]
+fn the_app_can_write_too() {
+    let mut app = App::new();
+    app.fields.set_text(&1, "một");
+    app.run();
+    assert_eq!(app.fields.text(&1), "một");
+    // before there is an edit control for it
+    app.show(&[1, 5]);
+    app.fields.set_text(&5, "năm");
+    assert_eq!(app.fields.text(&5), "năm");
+    app.run();
+    assert_eq!(app.edits().len(), 2);
+    assert_eq!(app.fields.text(&5), "năm");
+    assert_eq!(app.fields.text(&1), "một");
+    assert_eq!(app.events(), []);
+}
+
+#[test]
+fn the_text_is_inside_the_frame() {
+    let mut app = App::new();
+    let inside = |app: &App, id: u32, edit: HWND| {
+        let (area, text) = (app.ui.area(&id).unwrap(), app.place(edit));
+        assert_eq!((text.left, text.right), (33, 267));
+        let (above, below) = (text.top - area.top as i32, area.bottom as i32 - text.bottom);
+        assert!(above.abs_diff(below) <= 1 && above > 0, "{above} {below}");
+        text.bottom - text.top
+    };
+    let edits = app.edits();
+    let line = inside(&app, 1, edits[0]);
+    inside(&app, 2, edits[1]);
+    assert!((16..24).contains(&line), "{line}");
+    assert!(unsafe { IsWindowVisible(edits[0]) }.as_bool());
+
+    app.ui.set_theme(
+        Theme {
+            font_size: 20.0,
+            ..Theme::dark()
+        },
+        Instant::now(),
+    );
+    app.run();
+    assert_eq!(app.edits(), edits);
+    assert!(inside(&app, 1, edits[0]) > line + 4);
+}
+
+#[test]
+fn a_click_on_the_frame_puts_the_keyboard_in() {
+    let mut app = App::new();
+    let edits = app.edits();
+    assert_eq!(focus(), app.hwnd);
+    assert_eq!(app.click(2), None);
+    assert_eq!(focus(), edits[1]);
+    assert_eq!(app.click(3), Some(3));
+    assert_eq!(focus(), app.hwnd);
+    // right into the text
+    for msg in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+        unsafe { PostMessageW(Some(edits[0]), msg, WPARAM(0), LPARAM(0)) }.unwrap();
+    }
+    app.run();
+    assert_eq!(focus(), edits[0]);
+    app.run();
+    assert_eq!(focus(), edits[0]);
+    assert_eq!(app.ui.press_focused(Instant::now()), None);
+}
+
+#[test]
+fn tab_goes_in_and_out() {
+    let mut app = App::new();
+    let edits = app.edits();
+    app.ui.focus_next(false);
+    app.run();
+    assert_eq!(focus(), edits[0]);
+    app.key(edits[0], VK_TAB);
+    assert_eq!(focus(), app.hwnd);
+    assert_eq!(app.ui.press_focused(Instant::now()), Some(3));
+    app.ui.focus_next(false);
+    app.run();
+    assert_eq!(focus(), edits[1]);
+    let mut keys = [0; 256];
+    keys[VK_SHIFT.0 as usize] = 0x80;
+    unsafe { SetKeyboardState(&keys) }.unwrap();
+    app.key(edits[1], VK_TAB);
+    unsafe { SetKeyboardState(&[0; 256]) }.unwrap();
+    assert_eq!(focus(), app.hwnd);
+    assert_eq!(app.ui.press_focused(Instant::now()), Some(3));
+    assert_eq!(app.fields.text(&1) + &app.fields.text(&2), "");
+
+    // Escape is for the window.
+    app.keys.clear();
+    app.key(edits[0], VK_ESCAPE);
+    assert_eq!(app.keys, [VK_ESCAPE]);
+}
+
+#[test]
+fn it_goes_with_its_frame() {
+    let mut app = App::new();
+    let edits = app.edits();
+    app.click(1);
+    app.show(&[2]);
+    app.run();
+    assert_eq!(app.edits(), [edits[1]]);
+    assert!(!unsafe { IsWindow(Some(edits[0])) }.as_bool());
+    assert_eq!(focus(), app.hwnd);
+    app.fields = Fields::new(app.hwnd.0);
+    assert_eq!(app.edits(), []);
+    // The window can go first.
+    app.run();
+    assert_eq!(app.edits().len(), 1);
+    unsafe { DestroyWindow(app.hwnd) }.unwrap();
+    assert_eq!(app.fields.text(&2), "");
+    if let Some(changes) = app.fields.update(&mut app.ui) {
+        changes.apply();
+    }
+}
+
+#[test]
+fn it_takes_no_keyboard_that_is_elsewhere() {
+    let mut app = App::new();
+    app.click(1);
+    let _ = unsafe { SetFocus(None) };
+    app.run();
+    assert!(focus().is_invalid());
+    // Windows gives it to the window when the user comes back.
+    let _ = unsafe { SetFocus(Some(app.hwnd)) };
+    app.run();
+    assert_eq!(focus(), app.edits()[0]);
+}
+
+#[test]
+fn it_has_the_colours_of_the_theme() {
+    let mut app = App::new();
+    let theme = Theme {
+        field: Color::rgb(0x102030),
+        on_window: Color::rgb(0xFF0000),
+        ..Theme::dark()
+    };
+    app.ui.set_theme(theme, Instant::now());
+    app.fields.set_text(&1, "██");
+    app.click(1);
+    let edit = app.edits()[0];
+    // what is on the screen, if anyone saw this desktop
+    let seen = || {
+        let bitmap = Bitmap::new(234, 16);
+        unsafe {
+            let _ = UpdateWindow(edit);
+            let dc = GetDC(Some(edit));
+            BitBlt(bitmap.dc, 0, 0, 234, 16, Some(dc), 0, 0, SRCCOPY).unwrap();
+            ReleaseDC(Some(edit), dc);
+        }
+        assert_eq!(bitmap.pixel(200, 5), 0x102030);
+        // the letters start at the left edge
+        assert_ne!(bitmap.pixel(1, 8), 0x102030);
+        bitmap.pixel(6, 8)
+    };
+    assert_eq!(seen(), 0xFF0000);
+    unsafe { SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1))) };
+    assert_ne!(seen(), 0xFF0000);
+    // It is painted as a whole, and not only when something is written.
+    let _ = unsafe { InvalidateRect(Some(edit), None, true) };
+    assert_ne!(seen(), 0xFF0000);
+}
+
+#[test]
+fn the_frame_shows_which_one_has_the_keyboard() {
+    const ACCENT: u32 = 0x00FF00;
+    let mut app = App::new();
+    let theme = Theme {
+        accent: Color::rgb(ACCENT),
+        ..Theme::dark()
+    };
+    app.ui.set_theme(theme, Instant::now());
+    app.run();
+    // the fields that have a green edge
+    let lit = |app: &App| {
+        let bitmap = Bitmap::new(300, 200);
+        let surface = Surface::new(96.0).unwrap();
+        let draw = |frame: &Frame| {
+            let target: &ID2D1DCRenderTarget = frame.as_interface();
+            unsafe { target.Clear(Some(&Default::default())) };
+            app.ui.draw(frame, Instant::now())
+        };
+        bitmap.draw(&surface, draw).unwrap();
+        let on_edge = |id: &u32| bitmap.pixel(150, app.ui.area(id).unwrap().top as u32) == ACCENT;
+        [1, 2].into_iter().filter(on_edge).collect::<Vec<_>>()
+    };
+    assert_eq!(lit(&app), []);
+    app.click(2);
+    // The keyboard is in the edit control now, so the window hears that it lost it.
+    app.ui.set_active(false);
+    app.run();
+    assert_eq!(lit(&app), [2]);
+    assert!(!app.ui.needs_frame());
+    let _ = unsafe { SetFocus(None) };
+    app.run();
+    assert!(app.ui.needs_frame());
+    assert_eq!(lit(&app), []);
+}
