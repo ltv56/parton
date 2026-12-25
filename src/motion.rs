@@ -157,6 +157,17 @@ impl Motion {
 }
 
 impl Spring {
+    /// The same way in less time: twice as fast for a `factor` of 2, slower below 1. Give a kick that
+    /// much more speed too, or it does not go as far as before.
+    ///
+    /// For an app with a setting for the speed of all its animations.
+    pub fn faster(self, factor: f32) -> Self {
+        Self {
+            stiffness: self.stiffness * factor * factor,
+            damping: self.damping * factor,
+        }
+    }
+
     /// Half the damping, and how fast it swings. The second is less than 0 when it does not swing at all,
     /// and then says how much slower it gets there.
     fn rates(self) -> (f64, f64) {
@@ -502,5 +513,37 @@ mod tests {
         motion.kick(50.0, spring(100.0, 0.0), now);
         assert_eq!(motion.value(now + ms(5)), 7.0);
         assert!(!motion.is_moving(now));
+    }
+
+    #[test]
+    fn a_faster_spring_takes_the_same_way() {
+        let start = Instant::now();
+        for spring in SPRINGS {
+            for factor in [0.5, 1.4, 1.85, 2.4] {
+                let mut usual = Motion::new(0.0);
+                usual.swing_to(100.0, spring, start);
+                usual.kick(-400.0, spring, start);
+                let mut fast = Motion::new(0.0);
+                fast.swing_to(100.0, spring.faster(factor), start);
+                fast.kick(-400.0 * factor, spring.faster(factor), start);
+                for at in (0..2_000).step_by(7) {
+                    let time = Duration::from_millis(at);
+                    let a = usual.value(start + time);
+                    let b = fast.value(start + time.div_f32(factor));
+                    assert!((a - b).abs() < 0.1, "{spring:?} {factor} {at}: {a} {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_factor_that_makes_no_sense_goes_there_at_once() {
+        let now = Instant::now();
+        for factor in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            let mut motion = Motion::new(0.0);
+            motion.swing_to(5.0, SPRINGS[0].faster(factor), now);
+            assert_eq!(motion.value(now), 5.0, "{factor}");
+            assert!(!motion.is_moving(now), "{factor}");
+        }
     }
 }
