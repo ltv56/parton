@@ -91,6 +91,11 @@ impl Motion {
     /// It takes as long as the spring needs to stand still, however far it is. One that would never do
     /// that, such as without damping, goes there at once.
     pub fn swing_to(&mut self, target: f32, spring: Spring, now: Instant) {
+        // It is on this way already. Starting again would only make it last longer.
+        let same = matches!(self.curve, Curve::Spring { spring: old, .. } if old == spring);
+        if same && target == self.to && self.is_moving(now) {
+            return;
+        }
         let speed = self.at(now).1;
         self.go(
             target,
@@ -113,6 +118,12 @@ impl Motion {
     }
 
     fn go(&mut self, target: f32, duration: Duration, now: Instant, curve: Curve) {
+        let there = self.value(now) == target;
+        if there && !matches!(curve, Curve::Spring { speed, .. } if speed != 0.0) {
+            // nothing to draw
+            *self = Self::new(target);
+            return;
+        }
         *self = Self {
             from: self.value(now),
             to: target,
@@ -545,5 +556,46 @@ mod tests {
             assert_eq!(motion.value(now), 5.0, "{factor}");
             assert!(!motion.is_moving(now), "{factor}");
         }
+    }
+
+    #[test]
+    fn a_number_that_is_already_there_does_not_move() {
+        let now = Instant::now();
+        let ways: [fn(&mut Motion, Instant); 4] = [
+            |motion, now| motion.ease_to(3.0, ms(200), now),
+            |motion, now| motion.spring_to(3.0, ms(200), now),
+            |motion, now| motion.swing_to(3.0, SPRINGS[0], now),
+            |motion, now| motion.kick(0.0, SPRINGS[0], now),
+        ];
+        for (index, way) in ways.iter().enumerate() {
+            let mut motion = Motion::new(3.0);
+            way(&mut motion, now);
+            assert!(!motion.is_moving(now), "{index}");
+            assert_eq!(motion.value(now), 3.0);
+        }
+        // but it does when it only passes by
+        let mut motion = Motion::new(3.0);
+        motion.kick(50.0, SPRINGS[0], now);
+        assert!(motion.is_moving(now));
+    }
+
+    #[test]
+    fn asking_for_the_same_swing_again_changes_nothing() {
+        let start = Instant::now();
+        let mut once = Motion::new(0.0);
+        once.swing_to(100.0, SPRINGS[0], start);
+        // as for every message of a mouse that moves
+        let mut often = once;
+        for at in (0..1_500).step_by(10) {
+            often.swing_to(100.0, SPRINGS[0], start + ms(at));
+        }
+        for at in 0..2_000 {
+            let now = start + ms(at);
+            assert_eq!(often.value(now), once.value(now), "{at}");
+            assert_eq!(often.is_moving(now), once.is_moving(now), "{at}");
+        }
+        // another spring does change it
+        often.swing_to(100.0, SPRINGS[5], start + ms(100));
+        assert_ne!(often.value(start + ms(200)), once.value(start + ms(200)));
     }
 }
