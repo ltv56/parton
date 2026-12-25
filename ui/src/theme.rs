@@ -268,7 +268,7 @@ impl Theme {
             focus: Color::rgb(0xF4F3F7),
             font: font(),
             font_size: 14.5,
-            title_size: 21.0,
+            title_size: 25.0,
             small_size: 12.5,
             button_height: 36.0,
             button_radius: 11.0,
