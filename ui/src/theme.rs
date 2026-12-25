@@ -54,7 +54,10 @@ pub struct Theme {
     /// main button.
     pub track: Color,
     pub knob: Color,
+    /// Under the knob of a switch and of a slider.
     pub knob_shadows: Vec<Shadow>,
+    /// The knob of a slider.
+    pub handle: Color,
     /// On the choice that is chosen in a picker, and what is written on it.
     pub pill: Color,
     pub on_pill: Color,
@@ -158,6 +161,7 @@ impl Theme {
             main_shadows: glow(0x2F62F0),
             field: Color::rgb(0xF3F2F5),
             track: Color::rgb(0xD3D2DA),
+            handle: Color::rgb(0xFFFFFF),
             pill: Color::rgb(0xFFFFFF),
             on_pill: Color::rgb(0x17171B),
             pill_shadows: vec![Shadow {
@@ -190,6 +194,7 @@ impl Theme {
             field: system_color(COLOR_WINDOW),
             track: system_color(COLOR_BTNFACE),
             knob: system_color(COLOR_BTNTEXT),
+            handle: system_color(COLOR_HIGHLIGHT),
             knob_shadows: Vec::new(),
             pill: system_color(COLOR_HIGHLIGHT),
             on_pill: system_color(COLOR_HIGHLIGHTTEXT),
@@ -229,6 +234,7 @@ impl Theme {
             main_shadows: glow(0x5A85F8),
             field: Color::rgb(0x17171A),
             track: Color::rgb(0x46464F),
+            handle: Color::rgb(0x5A85F8),
             knob: Color::rgb(0xFFFFFF),
             knob_shadows: vec![Shadow {
                 color: Color::rgb(0).with_alpha(0.27),

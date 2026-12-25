@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Picker, Switch, Theme, Ui};
+use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Picker, Slider, Switch, Theme, Ui};
 use windows::Win32::Foundation::{GENERIC_ALL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -14,10 +14,11 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, HDESK, SetThreadDesktop};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On,
-    TreeScope_Children, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
-    UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_TextControlTypeId,
-    UIA_TogglePatternId,
+    IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+    ToggleState_Off, ToggleState_On, TreeScope_Children, UIA_ButtonControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_InvokePatternId, UIA_RadioButtonControlTypeId,
+    UIA_RangeValuePatternId, UIA_SelectionItemPatternId, UIA_SliderControlTypeId,
+    UIA_TextControlTypeId, UIA_TogglePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -31,6 +32,7 @@ const ASKED: u32 = WM_APP;
 const RENAME: u32 = WM_APP + 1;
 const TAB: u32 = WM_APP + 2;
 const PICK: u32 = WM_APP + 3;
+const SLIDE: u32 = WM_APP + 4;
 
 struct App {
     ui: Ui<&'static str>,
@@ -86,6 +88,19 @@ unsafe extern "system" fn wnd_proc(
                     .with(picker)
                     .with(Button::new("cancel", "Cancel").enabled(false));
                 app.ui.show(row, Instant::now());
+            });
+        }
+        SLIDE => {
+            with_app(|app| {
+                let value = match app.ui.new_value() {
+                    Some((_, value)) => value,
+                    None if app.ui.area(&"size").is_some() => return,
+                    None => 20.0,
+                };
+                let slider = Slider::new("size", "Size", value)
+                    .range(10.0, 60.0)
+                    .step(5.0);
+                app.ui.show(slider, Instant::now());
             });
         }
         TAB => {
@@ -326,6 +341,30 @@ fn a_screen_reader_finds_the_choices_in_their_picker() {
     }
     let clicked = window.clicked.recv_timeout(Duration::from_secs(5));
     assert_eq!(clicked, Ok("small"));
+}
+
+#[test]
+fn a_screen_reader_moves_a_slider() {
+    let (window, client) = (Window::new(), automation());
+    window.post(SLIDE);
+    assert!(soon(|| controls(&client, &window)[0].0 == "Size"));
+    let slider = controls(&client, &window).remove(0).1;
+    let range: IUIAutomationRangeValuePattern = unsafe {
+        assert_eq!(slider.CurrentControlType(), Ok(UIA_SliderControlTypeId));
+        slider.GetCurrentPatternAs(UIA_RangeValuePatternId).unwrap()
+    };
+    unsafe {
+        assert_eq!(range.CurrentMinimum(), Ok(10.0));
+        assert_eq!(range.CurrentMaximum(), Ok(60.0));
+        assert_eq!(range.CurrentSmallChange(), Ok(5.0));
+        assert_eq!(range.CurrentValue(), Ok(20.0));
+        assert!(!range.CurrentIsReadOnly().unwrap().as_bool());
+        range.SetValue(43.0).unwrap();
+    }
+    assert!(soon(|| {
+        window.post(SLIDE);
+        unsafe { range.CurrentValue() == Ok(45.0) }
+    }));
 }
 
 #[test]

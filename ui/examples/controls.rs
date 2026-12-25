@@ -7,7 +7,9 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
-use parton_ui::{Accessibility, Button, Checkbox, Group, Key, Label, Picker, Switch, Theme, Ui};
+use parton_ui::{
+    Accessibility, Button, Checkbox, Group, Key, Label, Picker, Slider, Switch, Theme, Ui,
+};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -21,7 +23,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VIRTUAL_KEY, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -47,6 +50,7 @@ enum Id {
     Small,
     Normal,
     Large,
+    Corners,
 }
 
 struct App {
@@ -56,6 +60,8 @@ struct App {
     saved: u32,
     /// Which size of text is chosen.
     size: Id,
+    /// How round the buttons are.
+    corners: f32,
     /// The count is hidden.
     uncounted: bool,
     /// The user wants light instead of dark, or dark instead of light.
@@ -75,6 +81,7 @@ impl App {
             accessibility: Accessibility::new(hwnd.0, ASKED),
             saved: 0,
             size: Id::Normal,
+            corners: Theme::light().button_radius,
             uncounted: false,
             swapped: false,
         };
@@ -104,6 +111,13 @@ impl App {
             .choice(Id::Small, "Small")
             .choice(Id::Normal, "Normal")
             .choice(Id::Large, "Large");
+        let corners = Slider::new(Id::Corners, "Round corners", self.corners.into())
+            .range(0.0, 18.0)
+            .step(1.0);
+        let corners = Group::row()
+            .gap(16.0)
+            .with(Label::new("Round corners").one_line())
+            .with(corners);
         let content = Group::column()
             .padding(24.0)
             .gap(12.0)
@@ -111,7 +125,8 @@ impl App {
             .with(Button::new(Id::Close, close))
             .with(look)
             .with(count)
-            .with(size);
+            .with(size)
+            .with(corners);
         self.ui.show(content, Instant::now());
     }
 
@@ -160,7 +175,11 @@ fn follow_theme(hwnd: HWND) {
             Id::Large => 18.0,
             _ => theme.font_size,
         };
-        let theme = Theme { font_size, ..theme };
+        let theme = Theme {
+            font_size,
+            button_radius: app.corners,
+            ..theme
+        };
         app.ui.set_theme(theme, Instant::now());
         app.show();
         app.ui.theme().is_dark()
@@ -201,6 +220,8 @@ fn clicked(hwnd: HWND, id: Id) {
             with_app(|app| app.size = id);
             follow_theme(hwnd);
         }
+        // The user let go of it. An app can save the value now.
+        Id::Corners => {}
         Id::Count => {
             with_app(|app| {
                 app.uncounted = !app.uncounted;
@@ -231,12 +252,16 @@ fn key(hwnd: HWND, key: VIRTUAL_KEY, repeated: bool) -> bool {
                 clicked(hwnd, id);
             }
         }
-        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END => {
             let key = match key {
                 VK_LEFT => Key::Left,
                 VK_RIGHT => Key::Right,
                 VK_UP => Key::Up,
-                _ => Key::Down,
+                VK_DOWN => Key::Down,
+                VK_PRIOR => Key::PageUp,
+                VK_NEXT => Key::PageDown,
+                VK_HOME => Key::Home,
+                _ => Key::End,
             };
             if let Some(id) = with_app(|app| app.ui.key(key)).flatten() {
                 clicked(hwnd, id);
@@ -359,6 +384,11 @@ fn run(hwnd: HWND) -> Result<()> {
     // The frame that the loop waits for. It stays when a message comes first.
     let mut frame = None;
     loop {
+        // Here and not after every message: a mouse sends many of them while it moves the slider.
+        if let Some((_, value)) = with_app(|app| app.ui.new_value()).flatten() {
+            with_app(|app| app.corners = value as f32);
+            follow_theme(hwnd);
+        }
         let events = with_app(|app| app.accessibility.update(&app.ui)).flatten();
         if let Some(events) = events {
             events.raise();
@@ -412,7 +442,7 @@ fn main() -> Result<()> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (420.0 * scale) as i32,
-            (360.0 * scale) as i32,
+            (404.0 * scale) as i32,
             None,
             None,
             Some(instance),

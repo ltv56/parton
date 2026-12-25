@@ -1,8 +1,8 @@
 use std::ffi::c_void;
 
 use accesskit::{
-    Action, ActionHandler, ActionRequest, ActivationHandler, Affine, Node, NodeId, Rect, Role,
-    Toggled, TreeId, TreeInfo, TreeUpdate,
+    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Affine, Node, NodeId,
+    Rect, Role, Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use accesskit_windows::{Adapter, LRESULT, QueuedEvents};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -16,6 +16,8 @@ use crate::{Area, Ui};
 const WINDOW: NodeId = NodeId(0);
 pub(crate) const CLICK: isize = 0;
 pub(crate) const FOCUS: isize = 1;
+/// In the number of a slider: the other number of the message is the new value, as an `f32`.
+pub(crate) const MOVE: usize = 1 << 31;
 
 /// Tells screen readers and the like which controls a window has. It costs next to nothing until one asks.
 ///
@@ -114,18 +116,21 @@ impl Events {
 impl ActionHandler for Asker {
     /// Comes from any thread, and the one who asks should not wait for the app.
     fn do_action(&mut self, request: ActionRequest) {
-        let what = match request.action {
-            Action::Click => CLICK,
-            Action::Focus => FOCUS,
+        let which = request.target_node.0 as usize;
+        let (which, what) = match (request.action, request.data) {
+            (Action::Click, _) => (which, CLICK),
+            (Action::Focus, _) => (which, FOCUS),
+            (Action::SetValue, Some(ActionData::NumericValue(value))) => {
+                (which | MOVE, (value as f32).to_bits() as isize)
+            }
             _ => return,
         };
-        let which = WPARAM(request.target_node.0 as usize);
         // SAFETY: only numbers go into the message. For a window that is gone it fails.
         let _ = unsafe {
             PostMessageW(
                 Some(HWND(self.hwnd as _)),
                 self.message,
-                which,
+                WPARAM(which),
                 LPARAM(what),
             )
         };
@@ -178,6 +183,17 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node.set_toggled(Toggled::from(choice.chosen));
                 node
             }
+            Control::Slider(slider) => {
+                let mut node = Node::new(Role::Slider);
+                node.set_label(slider.name.as_str());
+                node.set_numeric_value(slider.value());
+                let ((from, to), (small, large)) = (slider.ends(), slider.steps());
+                node.set_min_numeric_value(from);
+                node.set_max_numeric_value(to);
+                node.set_numeric_value_step(small);
+                node.set_numeric_value_jump(large);
+                node
+            }
             Control::Label(label) => {
                 let mut node = Node::new(Role::Label);
                 node.set_value(label.text.as_str());
@@ -185,8 +201,11 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             }
         };
         if control.is_enabled() {
-            node.add_action(Action::Click);
             node.add_action(Action::Focus);
+            node.add_action(match control {
+                Control::Slider(_) => Action::SetValue,
+                _ => Action::Click,
+            });
         } else if !matches!(control, Control::Label(_)) {
             node.set_disabled();
         }
