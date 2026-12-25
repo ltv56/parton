@@ -1,10 +1,18 @@
 # Parton
 
-Lightweight Rust building blocks for native Windows apps: UI primitives, app-to-app contracts, and a test harness.
+Lightweight Rust building blocks for native Windows apps. Today it draws windows and effects, and it moves things.
 
 > **Not ready for use.** There is no release yet, and the API can change at any time.
 
 Parton is a toolkit, not a framework. Your app keeps its window, its message loop and its data, and calls only the parts it needs.
+
+## What is not there yet
+
+- Buttons, text fields, lists and layout. You draw them yourself with Direct2D.
+- Accessibility. A screen reader finds nothing in a picture, so an app has to describe its controls to Windows by itself.
+- Parts for apps that talk to each other, and tools to test an app from the outside. Both are planned.
+
+It is tested on Windows 11 and on the Windows Server of GitHub Actions. Nobody has tried it on Windows 10 yet.
 
 ## What works today
 
@@ -225,6 +233,10 @@ fn label(frame: &Frame, text: &str, brush: &ID2D1Brush) {
 It uses the language of the user to choose between Chinese and Japanese glyphs. Call `with_locale` when the language of the text is known.
 
 It panics instead of returning errors: on a negative width, so clamp the width of a shrinking window at 0, and when DirectWrite fails, for example on a Windows older than 10 version 1703. A panic in a window procedure ends the process.
+
+## Security
+
+Parton opens no network connection, reads and writes no files, and keeps no user data. It calls Windows directly, which needs `unsafe` code, and every such block says why it is safe. Give `EffectSurface` only effects from your own build, never a file from somebody else: a shader is a program, and a bad one can keep the CPU busy without end.
 
 ## Development
 
