@@ -96,6 +96,8 @@ cargo run --example overlay
 
 You tell Parton where each shape can be seen, and it runs the shader only there, and only for the shapes that are near. Shadows have no edges, so they run for one point in 2x2 pixels or fewer.
 
+This suits small windows: 440 x 300 at 200% scaling with a dozen shapes takes about 4 ms for a frame and one CPU core while it moves, on a desktop computer with 16 threads. It takes nothing while it stands still. For effects that fill the screen, or that never stop, use the graphics card instead.
+
 ```hlsl
 // src/glow.hlsl
 cbuffer App : register(b1) { float4 Colour; float4 Circle[8]; };
