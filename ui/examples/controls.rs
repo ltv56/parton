@@ -1,0 +1,324 @@
+//! A window with the controls of `parton-ui`.
+//!
+//! Run it with `cargo run -p parton-ui --example controls`. It looks like the rest of Windows. Add
+//! `-- light`, `-- dark` or `-- contrast` for one look.
+
+use std::cell::RefCell;
+use std::time::Instant;
+
+use parton::{FrameTimer, Surface};
+use parton_ui::{Button, Theme, Ui};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow,
+    SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VIRTUAL_KEY, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GetClientRect, IDC_ARROW, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW,
+    MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+    PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_QUIT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+};
+use windows::core::{BOOL, Result, w};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Id {
+    Save,
+    Close,
+}
+
+struct App {
+    surface: Surface,
+    ui: Ui<Id>,
+    saved: u32,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+impl App {
+    fn new(dpi: f32) -> Result<Self> {
+        let mut app = Self {
+            surface: Surface::new(dpi)?,
+            ui: Ui::new(theme()),
+            saved: 0,
+        };
+        app.show();
+        Ok(app)
+    }
+
+    /// Says what is in the window, now that something changed.
+    fn show(&mut self) {
+        let close = match self.saved {
+            0 => "Close".into(),
+            count => format!("Close ({count} saved)"),
+        };
+        let buttons = [
+            Button::new(Id::Save, "Save changes", (24.0, 24.0)).main(),
+            Button::new(Id::Close, close, (24.0, 72.0)),
+        ];
+        self.ui.show(buttons, Instant::now());
+    }
+
+    fn paint(&self, hwnd: HWND, hdc: HDC) -> Result<()> {
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut client)? };
+        let (width, height) = (client.right as u32, client.bottom as u32);
+        let window = self.ui.theme().window;
+        let background = D2D1_COLOR_F {
+            r: window.red,
+            g: window.green,
+            b: window.blue,
+            a: 1.0,
+        };
+        self.surface.draw(hdc.0, width, height, |frame| {
+            let target: &ID2D1DCRenderTarget = frame.as_interface();
+            unsafe { target.Clear(Some(&background)) };
+            self.ui.draw(frame, Instant::now())
+        })
+    }
+}
+
+fn theme() -> Theme {
+    match std::env::args().nth(1).as_deref() {
+        Some("light") => Theme::light(),
+        Some("dark") => Theme::dark(),
+        Some("contrast") => Theme::contrast(),
+        _ => Theme::system(),
+    }
+}
+
+/// Also at the start: Windows draws the title bar light until it hears otherwise.
+fn follow_theme(hwnd: HWND) {
+    let dark = with_app(|app| {
+        app.ui.set_theme(theme(), Instant::now());
+        app.ui.theme().is_dark()
+    });
+    if let Some(dark) = dark {
+        let dark = BOOL::from(dark);
+        let size = size_of::<BOOL>() as u32;
+        let from = (&raw const dark).cast();
+        // Windows 10 before 2004 does not know it. Then the title bar stays light.
+        let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, from, size) };
+    }
+}
+
+/// None before the window is ready. Don't call anything in `change` that sends a window message, or it
+/// comes back here while the app is borrowed.
+fn with_app<R>(change: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with_borrow_mut(|app| app.as_mut().map(change))
+}
+
+fn paint(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+    if let Some(Err(e)) = with_app(|app| app.paint(hwnd, hdc)) {
+        eprintln!("paint failed: {e}");
+    }
+    let _ = unsafe { EndPaint(hwnd, &ps) };
+}
+
+fn clicked(hwnd: HWND, id: Id) {
+    match id {
+        Id::Save => {
+            with_app(|app| {
+                app.saved += 1;
+                app.show();
+            });
+        }
+        Id::Close => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+    }
+}
+
+/// Returns false for a key that nothing here wants.
+fn key(hwnd: HWND, key: VIRTUAL_KEY, repeated: bool) -> bool {
+    let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+    match key {
+        VK_TAB => {
+            with_app(|app| app.ui.focus_next(shift));
+        }
+        // a key that stays down clicks once
+        VK_RETURN | VK_SPACE if repeated => {}
+        VK_RETURN | VK_SPACE => {
+            if let Some(id) = with_app(|app| app.ui.press_focused(Instant::now())).flatten() {
+                clicked(hwnd, id);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) {
+    let now = Instant::now();
+    let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+    let part = |shift: u32| f32::from((lparam.0 >> shift) as i16) / scale;
+    let at = (part(0), part(16));
+    match msg {
+        WM_MOUSEMOVE => {
+            with_app(|app| app.ui.mouse_moved(Some(at), now));
+            // it has to be asked for again after every WM_MOUSELEAVE
+            let mut leave = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = unsafe { TrackMouseEvent(&mut leave) };
+        }
+        WM_MOUSELEAVE => {
+            with_app(|app| app.ui.mouse_moved(None, now));
+        }
+        WM_LBUTTONDOWN => {
+            if with_app(|app| app.ui.mouse_down(at, now)) == Some(true) {
+                unsafe { SetCapture(hwnd) };
+            }
+        }
+        WM_LBUTTONUP => {
+            let id = with_app(|app| app.ui.mouse_up(at, now)).flatten();
+            let _ = unsafe { ReleaseCapture() };
+            if let Some(id) = id {
+                clicked(hwnd, id);
+            }
+        }
+        _ => {
+            with_app(|app| app.ui.mouse_lost(now));
+        }
+    }
+}
+
+fn dpi_changed(hwnd: HWND, dpi: f32, suggested: RECT) {
+    if let Some(Err(e)) = with_app(|app| app.surface.set_dpi(dpi)) {
+        eprintln!("DPI change failed: {e}");
+    }
+    unsafe {
+        // The suggested rectangle is for the restored size, so it would shrink a maximized window.
+        if !IsZoomed(hwnd).as_bool() {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => paint(hwnd),
+        WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            mouse(hwnd, msg, lparam);
+        }
+        WM_KEYDOWN => {
+            let repeated = lparam.0 & 1 << 30 != 0;
+            if !key(hwnd, VIRTUAL_KEY(wparam.0 as u16), repeated) {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+        }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => follow_theme(hwnd),
+        WM_DPICHANGED => {
+            let dpi = (wparam.0 & 0xFFFF) as f32;
+            let suggested = unsafe { *(lparam.0 as *const RECT) };
+            dpi_changed(hwnd, dpi, suggested);
+        }
+        // every frame covers the whole window
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_DESTROY => unsafe { PostQuitMessage(0) },
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+/// Draws while something changes, and sleeps when nothing does.
+fn run(hwnd: HWND) -> Result<()> {
+    let timer = FrameTimer::new()?;
+    // The frame that the loop waits for. It stays when a message comes first.
+    let mut frame = None;
+    loop {
+        // nobody sees a minimized window, and it gets no WM_PAINT
+        let seen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
+        let wanted = with_app(|app| app.ui.needs_frame()) == Some(true);
+        if seen && wanted && frame.is_none() {
+            frame = Some(HANDLE(timer.next_frame()?));
+        }
+        let handles = frame.as_slice();
+        let woken = unsafe {
+            MsgWaitForMultipleObjectsEx(Some(handles), u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
+        if frame.is_some() && woken == WAIT_OBJECT_0 {
+            frame = None;
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+        }
+        let mut message = MSG::default();
+        while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if message.message == WM_QUIT {
+                return Ok(());
+            }
+            unsafe {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
+        let instance = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: w!("PartonControlsExample"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let scale = GetDpiForSystem() as f32 / 96.0;
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class.lpszClassName,
+            w!("Parton controls"),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            (420.0 * scale) as i32,
+            (260.0 * scale) as i32,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+        APP.set(Some(App::new(GetDpiForWindow(hwnd) as f32)?));
+        follow_theme(hwnd);
+        let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
+        run(hwnd)
+    }
+}

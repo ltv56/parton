@@ -1,0 +1,272 @@
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
+use windows::Win32::Graphics::Gdi::{
+    COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
+};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW};
+use windows::core::w;
+use windows_text::{FontCollection, FontStyle, FontWeight};
+
+/// Each part goes from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Color {
+    pub red: f32,
+    pub green: f32,
+    pub blue: f32,
+    pub alpha: f32,
+}
+
+/// The colours and sizes of all controls. Change any of them for a look of your own.
+///
+/// Sizes are in units of 1/96 inch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Theme {
+    /// Behind the controls. The app draws this itself.
+    pub window: Color,
+    /// An ordinary button, and what is written on it.
+    pub fill: Color,
+    pub on_fill: Color,
+    /// The same under the mouse.
+    pub fill_hover: Color,
+    pub on_fill_hover: Color,
+    /// What the user most likely wants, such as the main button.
+    pub accent: Color,
+    pub on_accent: Color,
+    pub accent_hover: Color,
+    pub on_accent_hover: Color,
+    /// The edge of a button. See-through for none.
+    pub border: Color,
+    /// The line around the control that the keyboard is on.
+    pub focus: Color,
+    pub font: String,
+    pub font_size: f32,
+    pub button_height: f32,
+    pub button_radius: f32,
+}
+
+impl Color {
+    pub const NONE: Self = Self {
+        alpha: 0.0,
+        ..Self::rgb(0)
+    };
+
+    /// From a number such as `0x2F62F0`.
+    pub const fn rgb(rgb: u32) -> Self {
+        Self {
+            red: ((rgb >> 16) & 0xFF) as f32 / 255.0,
+            green: ((rgb >> 8) & 0xFF) as f32 / 255.0,
+            blue: (rgb & 0xFF) as f32 / 255.0,
+            alpha: 1.0,
+        }
+    }
+
+    /// From this colour at 0 to `other` at 1.
+    pub(crate) fn mix(self, other: Self, part: f32) -> Self {
+        let mix = |from: f32, to: f32| from + (to - from) * part;
+        Self {
+            red: mix(self.red, other.red),
+            green: mix(self.green, other.green),
+            blue: mix(self.blue, other.blue),
+            alpha: mix(self.alpha, other.alpha),
+        }
+    }
+
+    pub(crate) fn d2d(self) -> D2D1_COLOR_F {
+        D2D1_COLOR_F {
+            r: self.red,
+            g: self.green,
+            b: self.blue,
+            a: self.alpha,
+        }
+    }
+}
+
+impl Theme {
+    /// What the user chose in the settings of Windows: light, dark, or a contrast theme.
+    ///
+    /// Ask again on `WM_SETTINGCHANGE` and `WM_SYSCOLORCHANGE`.
+    pub fn system() -> Self {
+        if wants_contrast() {
+            Self::contrast()
+        } else if wants_dark() {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
+
+    /// Dark text on a light window.
+    pub fn light() -> Self {
+        Self {
+            window: Color::rgb(0xF0EFF2),
+            fill: Color::rgb(0xE2E1E8),
+            on_fill: Color::rgb(0x17171B),
+            fill_hover: Color::rgb(0xD7D6DE),
+            on_fill_hover: Color::rgb(0x17171B),
+            accent: Color::rgb(0x2F62F0),
+            on_accent: Color::rgb(0xFFFFFF),
+            accent_hover: Color::rgb(0x2553D6),
+            on_accent_hover: Color::rgb(0xFFFFFF),
+            focus: Color::rgb(0x17171B),
+            ..Self::dark()
+        }
+    }
+
+    /// Only the colours that the user picked in Windows, for people who need strong contrast.
+    pub fn contrast() -> Self {
+        Self {
+            window: system_color(COLOR_WINDOW),
+            fill: system_color(COLOR_BTNFACE),
+            on_fill: system_color(COLOR_BTNTEXT),
+            fill_hover: system_color(COLOR_HIGHLIGHT),
+            on_fill_hover: system_color(COLOR_HIGHLIGHTTEXT),
+            accent: system_color(COLOR_HIGHLIGHT),
+            on_accent: system_color(COLOR_HIGHLIGHTTEXT),
+            accent_hover: system_color(COLOR_BTNFACE),
+            on_accent_hover: system_color(COLOR_BTNTEXT),
+            border: system_color(COLOR_BTNTEXT),
+            focus: system_color(COLOR_WINDOWTEXT),
+            ..Self::dark()
+        }
+    }
+
+    /// Whether the window is dark, for `DWMWA_USE_IMMERSIVE_DARK_MODE`, so the title bar fits.
+    pub fn is_dark(&self) -> bool {
+        let Color {
+            red, green, blue, ..
+        } = self.window;
+        // the eye sees green as the brightest
+        0.3 * red + 0.6 * green + 0.1 * blue < 0.5
+    }
+
+    /// Light text on a dark window.
+    pub fn dark() -> Self {
+        Self {
+            window: Color::rgb(0x151518),
+            fill: Color::rgb(0x2E2E34),
+            on_fill: Color::rgb(0xF4F3F7),
+            fill_hover: Color::rgb(0x3A3A41),
+            on_fill_hover: Color::rgb(0xF4F3F7),
+            accent: Color::rgb(0x5A85F8),
+            on_accent: Color::rgb(0x0C0C10),
+            accent_hover: Color::rgb(0x7295F8),
+            on_accent_hover: Color::rgb(0x0C0C10),
+            border: Color::NONE,
+            focus: Color::rgb(0xF4F3F7),
+            font: font(),
+            font_size: 14.5,
+            button_height: 36.0,
+            button_radius: 11.0,
+        }
+    }
+}
+
+/// Windows 10 does not have the newer one.
+fn font() -> String {
+    let newer = "Segoe UI Variable Text";
+    let found = FontCollection::system().find(newer, FontWeight::NORMAL, FontStyle::Normal);
+    if found.is_some() { newer } else { "Segoe UI" }.into()
+}
+
+fn system_color(index: SYS_COLOR_INDEX) -> Color {
+    // SAFETY: it only reads a setting.
+    let bgr = unsafe { GetSysColor(index) };
+    Color::rgb((bgr & 0xFF) << 16 | (bgr & 0xFF00) | (bgr >> 16) & 0xFF)
+}
+
+fn wants_contrast() -> bool {
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    let into = Some((&raw mut contrast).cast());
+    // SAFETY: Windows fills in the struct, which is as large as we say. We don't read the text in it.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            into,
+            Default::default(),
+        )
+    };
+    read.is_ok() && contrast.dwFlags.contains(HCF_HIGHCONTRASTON)
+}
+
+/// There is no plain Win32 call for it. Apps are light when the value is missing, as in Windows itself.
+fn wants_dark() -> bool {
+    let mut light = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: the value goes into `light`, and `size` says how much room there is.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok() && light == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As in WCAG 2: 4.5 is enough for text of this size, 3 for a line.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let light = |color: Color| {
+            let part = |part: f32| {
+                if part <= 0.04045 {
+                    part / 12.92
+                } else {
+                    ((part + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(color.red) + 0.7152 * part(color.green) + 0.0722 * part(color.blue) + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn everything_can_be_read() {
+        for theme in [Theme::light(), Theme::dark()] {
+            for (ink, paper) in [
+                (theme.on_fill, theme.fill),
+                (theme.on_fill_hover, theme.fill_hover),
+                (theme.on_accent, theme.accent),
+                (theme.on_accent_hover, theme.accent_hover),
+            ] {
+                assert!(contrast(ink, paper) >= 4.5, "{ink:?} on {paper:?}");
+            }
+            assert!(contrast(theme.focus, theme.window) >= 3.0);
+        }
+    }
+
+    #[test]
+    fn a_light_window_is_not_dark() {
+        assert!(Theme::dark().is_dark());
+        assert!(!Theme::light().is_dark());
+    }
+
+    #[test]
+    fn the_system_theme_is_one_of_the_three() {
+        let theme = Theme::system();
+        assert!([Theme::light(), Theme::dark(), Theme::contrast()].contains(&theme));
+    }
+
+    #[test]
+    fn system_colors_keep_red_and_blue_apart() {
+        // SAFETY: it only reads a setting.
+        let bgr = unsafe { GetSysColor(COLOR_HIGHLIGHT) }.to_le_bytes();
+        let color = system_color(COLOR_HIGHLIGHT);
+        let part = |part: f32| (part * 255.0).round() as u8;
+        let parts = [part(color.red), part(color.green), part(color.blue), 0];
+        assert_eq!(parts, bgr);
+    }
+}
