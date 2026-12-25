@@ -16,6 +16,8 @@ use crate::{Area, Ui};
 const WINDOW: NodeId = NodeId(0);
 pub(crate) const CLICK: isize = 0;
 pub(crate) const FOCUS: isize = 1;
+/// Scroll to it.
+pub(crate) const SHOW: isize = 2;
 /// In the number of a slider: the other number of the message is the new value, as an `f32`.
 pub(crate) const MOVE: usize = 1 << 31;
 
@@ -120,6 +122,7 @@ impl ActionHandler for Asker {
         let (which, what) = match (request.action, request.data) {
             (Action::Click, _) => (which, CLICK),
             (Action::Focus, _) => (which, FOCUS),
+            (Action::ScrollIntoView, _) => (which, SHOW),
             (Action::SetValue, Some(ActionData::NumericValue(value))) => {
                 (which | MOVE, (value as f32).to_bits() as isize)
             }
@@ -158,7 +161,7 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
     let mut window = Node::new(Role::Window);
     window.set_transform(Affine::scale(f64::from(dpi) / 96.0));
     let mut nodes = Vec::new();
-    for (number, control, area) in ui.outline() {
+    for (number, control, area, inside) in ui.outline() {
         let mut node = match control {
             Control::Button(button) => {
                 let mut node = Node::new(Role::Button);
@@ -225,10 +228,17 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
         if !control.tip().is_empty() {
             node.set_description(control.tip());
         }
+        if inside.is_some() {
+            node.add_action(Action::ScrollIntoView);
+        }
         node.set_bounds(bounds(area));
         nodes.push((NodeId(number as u64), node));
     }
-    let mut children: Vec<_> = nodes.iter().map(|(id, _)| *id).collect();
+    // with what each one scrolls with
+    let numbers = ui
+        .outline()
+        .map(|(number, .., inside)| (NodeId(number as u64), inside));
+    let mut children: Vec<_> = numbers.collect();
     // from the back, so the places of the others stay the same
     for track in ui.tracks().iter().rev() {
         let mut node = Node::new(Role::RadioGroup);
@@ -238,20 +248,39 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             node.set_disabled();
         }
         let id = NodeId(track.number as u64);
-        node.set_children(
-            children
-                .splice(track.choices.clone(), [id])
-                .collect::<Vec<_>>(),
-        );
+        let Some((_, inside)) = children.get(track.choices.start).copied() else {
+            continue;
+        };
+        let choices = children.splice(track.choices.clone(), [(id, inside)]);
+        node.set_children(choices.map(|(id, _)| id).collect::<Vec<_>>());
         nodes.push((id, node));
     }
     let fields = ui
         .outline()
-        .filter(|(_, control, _)| matches!(control, Control::Field(_)));
+        .filter(|(_, control, ..)| matches!(control, Control::Field(_)));
     let fields: Vec<_> = fields.map(|(number, ..)| NodeId(number as u64)).collect();
-    children.retain(|id| !fields.contains(id));
+    children.retain(|(id, _)| !fields.contains(id));
     nodes.retain(|(id, _)| !fields.contains(id));
-    window.set_children(children);
+    // One that is in another comes after it.
+    for (at, scroll) in ui.scrolls().iter().enumerate().rev() {
+        let is_in = |(_, inside): &(NodeId, Option<usize>)| *inside == Some(at);
+        let Some(first) = children.iter().position(is_in) else {
+            continue;
+        };
+        let count = children[first..]
+            .iter()
+            .take_while(|child| is_in(child))
+            .count();
+        let id = NodeId(scroll.number as u64);
+        let mut node = Node::new(Role::ScrollView);
+        // What is outside of it can't be seen.
+        node.set_clips_children();
+        node.set_bounds(bounds(scroll.window));
+        let inner = children.splice(first..first + count, [(id, scroll.outer())]);
+        node.set_children(inner.map(|(id, _)| id).collect::<Vec<_>>());
+        nodes.push((id, node));
+    }
+    window.set_children(children.into_iter().map(|(id, _)| id).collect::<Vec<_>>());
     nodes.push((WINDOW, window));
     TreeUpdate {
         nodes,

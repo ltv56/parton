@@ -6,16 +6,17 @@ use parton::{Frame, Motion, Spring, animations_enabled};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT, ID2D1DCRenderTarget,
-    ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT,
+    ID2D1DCRenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
 use windows_text::{FontWeight, TextFormat, TextLayout, Trimming, WordWrapping};
 
-use crate::accessibility::{CLICK, FOCUS, MOVE};
-use crate::layout::{Control, Layout};
+use crate::accessibility::{CLICK, FOCUS, MOVE, SHOW};
+use crate::layout::{Control, Layout, Place};
 use crate::picker::{self, Choice, Track};
+use crate::scroll::Scroll;
 use crate::shadow::{Shadows, scale};
 use crate::tip::Tip;
 use crate::{
@@ -28,6 +29,8 @@ const SIDE: f32 = 15.0;
 const ONE_LINE: f32 = 100_000.0;
 /// A word that is longer may be cut in two, so it does not push the next control out of the window.
 const LONG_WORD: f32 = 120.0;
+/// Shadows and the line around the focus don't go further out than this.
+const REACH: f32 = 64.0;
 const HOVER: Duration = Duration::from_millis(150);
 /// How much smaller a button gets while it is held down.
 const SQUEEZE: f32 = 0.06;
@@ -59,8 +62,10 @@ pub struct Ui<Id> {
     layout: Option<Layout>,
     /// The size of the window.
     size: (f32, f32),
-    cards: Vec<Area>,
+    cards: Vec<Place>,
     tracks: Vec<Track>,
+    /// One that is in another comes after it.
+    scrolls: Vec<Scroll<Id>>,
     shadows: Shadows,
     shown: Vec<Shown<Id>>,
     /// None when it is not over the window.
@@ -69,6 +74,10 @@ pub struct Ui<Id> {
     held: Option<Id>,
     /// How far the mouse was from the middle of the knob when it took a slider.
     grip: f32,
+    /// The mouse has the bar of this one, and how far below its top.
+    bar: Option<(Id, f32)>,
+    /// The mouse is on the bar of this one.
+    lit_bar: Option<usize>,
     /// Where the user wants a slider, until the app asks.
     wanted: Option<(Id, f64)>,
     tip: Option<Tip>,
@@ -78,6 +87,8 @@ pub struct Ui<Id> {
     focus: Option<Id>,
     /// Only after the user touched the keyboard: with the mouse, the ring is in the way.
     focus_shown: bool,
+    /// Scroll to it at the next look.
+    reveal: bool,
     /// The keyboard is on this window, and not on another one.
     active: bool,
     /// The keyboard is in a field, which is a window of its own.
@@ -108,7 +119,11 @@ struct Shown<Id> {
     /// Stands for it outside of the app, and is not used again.
     number: usize,
     text: TextLayout,
+    home: Place,
+    /// Where it is now, after all scrolling.
     area: Area,
+    /// The part of the window where it can be seen. None for all of it.
+    window: Option<Area>,
     look: Look,
 }
 
@@ -157,16 +172,20 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             size: (0.0, 0.0),
             cards: Vec::new(),
             tracks: Vec::new(),
+            scrolls: Vec::new(),
             shadows: Shadows::default(),
             shown: Vec::new(),
             mouse: None,
             held: None,
             grip: 0.0,
+            bar: None,
+            lit_bar: None,
             wanted: None,
             tip: None,
             mouse_last: true,
             focus: None,
             focus_shown: false,
+            reveal: false,
             active: true,
             typing: false,
             needs_frame: Cell::new(true),
@@ -218,8 +237,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         };
         let (shown, theme) = (&mut self.shown, &self.theme);
         let places = layout.places(self.size, |at, room| shown[at].measure(room, theme));
-        for (shown, area) in self.shown.iter_mut().zip(places.controls) {
-            shown.area = area;
+        for (shown, home) in self.shown.iter_mut().zip(places.controls) {
+            shown.home = home;
+            let area = home.area;
             // It may have been asked about another width last.
             let width = area.right - area.left;
             match shown.control {
@@ -232,11 +252,32 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
         }
         self.cards = places.cards;
-        for (track, area) in self.tracks.iter_mut().zip(places.tracks) {
-            track.area = area;
+        for (track, home) in self.tracks.iter_mut().zip(places.tracks) {
+            track.home = home;
         }
+        for (scroll, (home, content)) in self.scrolls.iter_mut().zip(places.scrolls) {
+            scroll.place(home, content);
+        }
+        self.settle(now);
         self.changed();
         self.follow_mouse(now);
+    }
+
+    /// Moves everything to where it is `now`, with what the user scrolled.
+    fn settle(&mut self, now: Instant) {
+        for at in 0..self.scrolls.len() {
+            let (outer, scroll) = self.scrolls.split_at_mut(at);
+            scroll[0].settle(outer, now);
+        }
+        let scrolls = &self.scrolls;
+        let up = |home: Place| home.area.up(home.inside.map_or(0.0, |at| scrolls[at].up));
+        for shown in &mut self.shown {
+            shown.area = up(shown.home);
+            shown.window = shown.home.inside.map(|at| scrolls[at].window);
+        }
+        for track in &mut self.tracks {
+            track.area = up(track.home);
+        }
     }
 
     /// Says what there is from now on. Call it again when something changes.
@@ -283,12 +324,20 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 text: lay_out(&control, &self.theme),
                 control,
                 number,
+                home: Place::default(),
                 area: Area::default(),
+                window: None,
                 look,
             }
         });
         self.shown = shown.collect();
         self.tracks = content.tracks;
+        let scrolls = content.scrolls.into_iter();
+        let scrolls = scrolls.map(|id| {
+            self.next += 1;
+            Scroll::new(id, &self.scrolls, self.next - 1)
+        });
+        self.scrolls = scrolls.collect();
         for track in &mut self.tracks {
             // It is the one from before when it has the same first choice.
             let first = |shown: &[Shown<Id>], choices: &Range<usize>| {
@@ -330,15 +379,92 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.mouse_last |= to.is_some() && to != self.mouse;
         self.mouse = to;
         self.slide();
+        self.drag_bar(now);
         self.follow_mouse(now);
     }
 
-    /// For `WM_LBUTTONDOWN`. True when it is on a control. Call `SetCapture` then, to hear of it when
+    fn drag_bar(&mut self, now: Instant) {
+        if let (Some((id, grip)), Some((_, y))) = (&self.bar, self.mouse)
+            && let Some(scroll) = self.scrolls.iter_mut().find(|scroll| scroll.id == *id)
+        {
+            scroll.drag(y, *grip, now);
+            self.move_on(now);
+        }
+    }
+
+    fn bar_under_mouse(&self) -> Option<usize> {
+        let mouse = self.mouse?;
+        self.scrolls
+            .iter()
+            .rposition(|scroll| scroll.is_on_bar(mouse))
+    }
+
+    /// For `WM_MOUSEWHEEL`, with the upper half of its `wparam`. Windows tells the place on the screen, so take it
+    /// through `ScreenToClient` first. True when there is something to scroll. It takes a moment to get there: call [`tick`](Self::tick) before each frame.
+    pub fn mouse_wheel(&mut self, at: (f32, f32), turned: i16, now: Instant) -> bool {
+        if self.held.is_some() || self.bar.is_some() {
+            return false;
+        }
+        // the innermost one first, and at its end the one around it
+        let mut next = self
+            .scrolls
+            .iter()
+            .rposition(|scroll| scroll.window.contains(at));
+        while let Some(at) = next {
+            if self.scrolls[at].wheel(turned, now) {
+                self.hide_tip();
+                self.move_on(now);
+                return true;
+            }
+            next = self.scrolls[at].outer();
+        }
+        false
+    }
+
+    fn scroll_to_focus(&mut self, now: Instant) {
+        if let Some(at) = self.focus_at() {
+            self.scroll_to(at, now);
+        }
+    }
+
+    fn scroll_to(&mut self, control: usize, now: Instant) {
+        let Place {
+            mut area,
+            mut inside,
+        } = self.shown[control].home;
+        while let Some(at) = inside {
+            area = self.scrolls[at].reveal(area, now);
+            inside = self.scrolls[at].outer();
+        }
+    }
+
+    /// Scrolls to where it should be `now`.
+    fn move_on(&mut self, now: Instant) {
+        if !self.scrolls.iter().any(Scroll::is_moving) {
+            return;
+        }
+        self.settle(now);
+        self.follow_mouse(now);
+        self.needs_frame.set(true);
+        if !self.scrolls.iter().any(Scroll::is_moving) {
+            // Now it is worth telling a screen reader.
+            self.changed();
+        }
+    }
+
+    /// For `WM_LBUTTONDOWN`. True when it is on a control or a scroll bar. Call `SetCapture` then, to hear of it when
     /// the mouse button comes up outside the window.
     pub fn mouse_down(&mut self, at: (f32, f32), now: Instant) -> bool {
         self.mouse = Some(at);
         self.mouse_last = true;
         self.hide_tip();
+        if let Some(bar) = self.bar_under_mouse() {
+            let scroll = &mut self.scrolls[bar];
+            self.bar = scroll.take(at.1, now).map(|grip| (scroll.id.clone(), grip));
+            self.move_on(now);
+            self.follow_mouse(now);
+            return true;
+        }
         self.held = self.under_mouse().cloned();
         if self.held.is_some() {
             self.set_focus(self.held.clone(), false);
@@ -356,9 +482,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn mouse_up(&mut self, at: (f32, f32), now: Instant) -> Option<Id> {
         self.mouse = Some(at);
         self.slide();
+        self.drag_bar(now);
+        self.bar = None;
         let clicked = self.over().filter(|over| self.held.as_ref() == Some(*over));
         // A click into a field only puts the keyboard there.
-        let clicked = clicked.filter(|id| !self.fields().any(|(field, _)| field.id == **id));
+        let clicked = clicked.filter(|id| !self.fields().any(|(field, ..)| field.id == **id));
         let clicked = clicked.cloned();
         self.held = None;
         self.follow_mouse(now);
@@ -369,14 +497,19 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// [`mouse_up`](Self::mouse_up) too if you like, it does nothing then.
     pub fn mouse_lost(&mut self, now: Instant) {
         self.held = None;
+        self.bar = None;
         self.follow_mouse(now);
     }
 
     /// Ask after your messages, before [`needs_frame`](Self::needs_frame). Something can be about to happen without
-    /// a message: a tip shows up when the mouse rests for a while. Then it returns how long to wait at most, before
-    /// you ask again. With None there is nothing to wait for.
+    /// a message: something scrolls on, or a tip shows up when the mouse rests for a while. Then it returns how long to
+    /// wait at most, before you ask again. With None there is nothing to wait for.
     pub fn tick(&mut self, now: Instant) -> Option<Duration> {
-        if self.held.is_some() {
+        if std::mem::take(&mut self.reveal) {
+            self.scroll_to_focus(now);
+        }
+        self.move_on(now);
+        if self.held.is_some() || self.bar.is_some() {
             return None;
         }
         let old = self.tip.take();
@@ -404,7 +537,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     fn with_tip(&self) -> Option<&Shown<Id>> {
         let shown = if self.mouse_last {
             let mouse = self.mouse?;
-            self.shown.iter().find(|shown| shown.area.contains(mouse))
+            self.shown.iter().find(|shown| shown.is_at(mouse))
         } else {
             let focus = self.focus_at().filter(|_| self.focus_shown && self.active);
             focus.map(|at| &self.shown[at])
@@ -476,11 +609,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     ///
     /// On a [`Picker`](crate::Picker) it goes to another choice, and returns that one as if it was clicked. On a
     /// [`Slider`](crate::Slider) it returns None, and [`new_value`](Self::new_value) has the new value. It
-    /// returns None everywhere else too.
+    /// returns None everywhere else too, and scrolls when there is something to scroll.
     pub fn key(&mut self, key: Key) -> Option<Id> {
         self.mouse_last = false;
         self.hide_tip();
-        let at = self.focus_at()?;
+        let Some(at) = self.focus_at() else {
+            self.scroll_with(key, None);
+            return None;
+        };
         let shown = &self.shown[at];
         if let Some(slider) = shown.control.as_slider() {
             if slider.enabled && self.held.is_none() {
@@ -497,13 +633,20 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
             return None;
         }
-        let choices = self.track_of(at)?.choices.clone();
+        let Some(track) = self.track_of(at) else {
+            self.scroll_with(key, shown.home.inside);
+            return None;
+        };
+        let choices = track.choices.clone();
         let next = match key {
             Key::Left | Key::Up => at.checked_sub(1)?,
             Key::Right | Key::Down => at + 1,
             Key::Home => choices.start,
             Key::End => choices.end - 1,
-            Key::PageUp | Key::PageDown => return None,
+            Key::PageUp | Key::PageDown => {
+                self.scroll_with(key, self.shown[at].home.inside);
+                return None;
+            }
         };
         if next == at {
             return None;
@@ -516,9 +659,21 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         next
     }
 
-    pub(crate) fn fields(&self) -> impl Iterator<Item = (&Field<Id>, Area)> {
+    /// With a key that the control has no use for. When it is not `inside` of one, the first one gets the key.
+    fn scroll_with(&mut self, key: Key, inside: Option<usize>) {
+        let mut next = inside.or((!self.scrolls.is_empty()).then_some(0));
+        while let Some(at) = next {
+            if self.scrolls[at].key(key, Instant::now()) {
+                return;
+            }
+            next = self.scrolls[at].outer();
+        }
+    }
+
+    /// With the place of each one, and the part of the window where it is seen.
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&Field<Id>, Area, Option<Area>)> {
         self.shown.iter().filter_map(|shown| match &shown.control {
-            Control::Field(field) => Some((field, shown.area)),
+            Control::Field(field) => Some((field, shown.area, shown.window)),
             _ => None,
         })
     }
@@ -532,6 +687,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         if self.focus.as_ref() != Some(id) && self.has(id) {
             self.set_focus(Some(id.clone()), false);
         }
+    }
+
+    /// The user writes there, but it may be scrolled away.
+    pub(crate) fn show_focus(&mut self) {
+        self.reveal = true;
+        self.needs_frame.set(true);
     }
 
     pub(crate) fn set_typing(&mut self, typing: bool) {
@@ -581,8 +742,16 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn asked(&mut self, wparam: usize, lparam: isize, now: Instant) -> Option<Id> {
         // Any program can send the message, so there may be no such control.
         let (wparam, moved) = (wparam & !MOVE, wparam & MOVE != 0);
-        let mut shown = self.shown.iter();
-        let shown = shown.find(|shown| shown.number == wparam && shown.control.is_enabled())?;
+        let at = self.shown.iter().position(|shown| shown.number == wparam)?;
+        if lparam == SHOW && !moved {
+            self.scroll_to(at, now);
+            self.move_on(now);
+            return None;
+        }
+        let shown = &self.shown[at];
+        if !shown.control.is_enabled() {
+            return None;
+        }
         let id = shown.id()?.clone();
         if moved {
             let value = f64::from(f32::from_bits(lparam as u32));
@@ -612,10 +781,16 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         &self.tracks
     }
 
-    /// The number and the place of each control.
-    pub(crate) fn outline(&self) -> impl Iterator<Item = (usize, &Control<Id>, Area)> {
+    /// The number and the place of each control, and what it scrolls with.
+    pub(crate) fn outline(
+        &self,
+    ) -> impl Iterator<Item = (usize, &Control<Id>, Area, Option<usize>)> {
         let shown = self.shown.iter();
-        shown.map(|shown| (shown.number, &shown.control, shown.area))
+        shown.map(|shown| (shown.number, &shown.control, shown.area, shown.home.inside))
+    }
+
+    pub(crate) fn scrolls(&self) -> &[Scroll<Id>] {
+        &self.scrolls
     }
 
     /// None for a field: that is a window of its own.
@@ -638,6 +813,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     fn set_focus(&mut self, focus: Option<Id>, shown: bool) {
+        self.reveal |= shown;
         if self.focus != focus || self.focus_shown != shown {
             self.focus = focus;
             self.focus_shown = shown;
@@ -684,16 +860,27 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     fn under_mouse(&self) -> Option<&Id> {
+        if self.bar.is_some() || self.bar_under_mouse().is_some() {
+            return None;
+        }
         let mouse = self.mouse?;
         let mut over = self
             .shown
             .iter()
-            .filter(|shown| shown.area.contains(mouse) && shown.control.is_enabled());
+            .filter(|shown| shown.is_at(mouse) && shown.control.is_enabled());
         over.find_map(Shown::id)
     }
 
     /// Sends every button to where it should be, now that something about the mouse changed.
     fn follow_mouse(&mut self, now: Instant) {
+        let bar = match &self.bar {
+            Some((id, _)) => self.scrolls.iter().position(|scroll| scroll.id == *id),
+            None => self.bar_under_mouse().filter(|_| self.held.is_none()),
+        };
+        if self.lit_bar != bar {
+            self.lit_bar = bar;
+            self.needs_frame.set(true);
+        }
         let over = self.over().cloned();
         for shown in &mut self.shown {
             let id = shown.id();
@@ -715,7 +902,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn draw(&self, frame: &Frame, now: Instant) -> Result<()> {
         let target: &ID2D1DCRenderTarget = frame.as_interface();
         for card in &self.cards {
-            self.draw_card(*card, target)?;
+            let scroll = card.inside.map(|at| &self.scrolls[at]);
+            let area = card.area.up(scroll.map_or(0.0, |scroll| scroll.up));
+            let window = scroll.map(|scroll| scroll.window);
+            within(window, area, target, || self.draw_card(area, target))?;
         }
         let (theme, shadows) = (&self.theme, &self.shadows);
         let canvas = Canvas {
@@ -736,36 +926,41 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             let choices = self.shown[track.choices.clone()].iter();
             let choices: Vec<_> = choices.map(|shown| sharp(shown.area, target)).collect();
             let focused = focus.is_some_and(|focus| track.choices.contains(&focus));
-            track.draw(area, &choices, focused, &pale(track.enabled))?;
+            let window = track.home.inside.map(|at| self.scrolls[at].window);
+            within(window, track.area, target, || {
+                track.draw(area, &choices, focused, &pale(track.enabled))
+            })?;
         }
         for (at, shown) in self.shown.iter().enumerate() {
             let focused = focus == Some(at);
             let (area, look) = (sharp(shown.area, target), &shown.look);
             let canvas = pale(shown.control.is_enabled());
-            match &shown.control {
+            within(shown.window, shown.area, target, || match &shown.control {
                 Control::Button(button) => {
                     if button.main {
                         canvas.cast(area, theme.button_radius, &theme.main_shadows)?;
                     }
-                    shown.draw_button(button, area, focused, &canvas)?;
+                    shown.draw_button(button, area, focused, &canvas)
                 }
-                Control::Switch(_) => {
-                    switch::draw(area, look, focused, &canvas)?;
-                }
-                Control::Checkbox(_) => {
-                    checkbox::draw(area, &shown.text, look, focused, &canvas)?;
-                }
-                Control::Choice(_) => {
-                    picker::draw_choice(area, &shown.text, look, &canvas)?;
-                }
-                Control::Slider(_) => slider::draw(area, &shown.text, look, focused, &canvas)?,
-                Control::Progress(_) => progress::draw(area, look, &canvas)?,
+                Control::Switch(_) => switch::draw(area, look, focused, &canvas),
+                Control::Checkbox(_) => checkbox::draw(area, &shown.text, look, focused, &canvas),
+                Control::Choice(_) => picker::draw_choice(area, &shown.text, look, &canvas),
+                Control::Slider(_) => slider::draw(area, &shown.text, look, focused, &canvas),
+                Control::Progress(_) => progress::draw(area, look, &canvas),
                 Control::Field(field) => {
                     let active = (self.active || self.typing) && !field.kind.disabled;
                     let focused = active && self.focus_at() == Some(at);
-                    field::draw(area, focused, &canvas)?;
+                    field::draw(area, focused, &canvas)
                 }
-                Control::Label(label) => shown.draw_label(label, target, theme)?,
+                Control::Label(label) => shown.draw_label(label, target, theme),
+            })?;
+        }
+        for (at, scroll) in self.scrolls.iter().enumerate() {
+            if let Some(thumb) = scroll.thumb() {
+                let lit = self.lit_bar == Some(at);
+                within(Some(scroll.window), thumb, target, || {
+                    scroll.draw(thumb, lit, &canvas)
+                })?;
             }
         }
         if let Some(tip) = &self.tip
@@ -775,7 +970,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         }
         let moving = self.tip.as_ref().is_some_and(|tip| tip.is_moving(now))
             || self.shown.iter().any(|shown| shown.look.is_moving(now))
-            || self.tracks.iter().any(|track| track.at.is_moving(now));
+            || self.tracks.iter().any(|track| track.at.is_moving(now))
+            || self.scrolls.iter().any(Scroll::is_moving);
         self.needs_frame.set(moving);
         Ok(())
     }
@@ -907,6 +1103,10 @@ impl<Id> Control<Id> {
 impl<Id> Shown<Id> {
     fn id(&self) -> Option<&Id> {
         self.control.id()
+    }
+
+    fn is_at(&self, mouse: (f32, f32)) -> bool {
+        self.area.contains(mouse) && self.window.is_none_or(|window| window.contains(mouse))
     }
 
     /// How large it wants to be when it can be as wide as `room`. The width is a whole number, so the left
@@ -1064,6 +1264,31 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
         return TextLayout::new(&text.join(" "), &format, ONE_LINE, ONE_LINE);
     }
     TextLayout::new(text, &format, ONE_LINE, ONE_LINE)
+}
+
+/// Draws something at `area` that can only be seen in `window`.
+fn within(
+    window: Option<Area>,
+    area: Area,
+    target: &ID2D1DCRenderTarget,
+    draw: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let Some(window) = window else {
+        return draw();
+    };
+    if window.top >= window.bottom
+        || area.top - REACH >= window.bottom
+        || area.bottom + REACH <= window.top
+    {
+        return Ok(());
+    }
+    // SAFETY: the clip outlives the call, and it is taken back.
+    unsafe {
+        target.PushAxisAlignedClip(&sharp(window, target), D2D1_ANTIALIAS_MODE_ALIASED);
+        let done = draw();
+        target.PopAxisAlignedClip();
+        done
+    }
 }
 
 /// Moves the edges to the nearest pixels, or a straight edge would be blurred.

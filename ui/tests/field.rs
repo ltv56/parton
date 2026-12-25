@@ -1,6 +1,7 @@
 //! Text fields: real edit controls in a window on a desktop that nobody sees.
 
-use std::time::Instant;
+use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use parton::{Frame, Surface};
 use parton_ui::{Button, Color, Field, FieldEvent, Fields, Group, Theme, Ui};
@@ -18,9 +19,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetClientRect,
-    IsWindow, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, SW_SHOW,
-    SendMessageW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CHAR, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WNDCLASSW, WS_POPUP,
+    GetParent, IsWindow, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
+    RegisterClassW, SW_SHOW, SendMessageW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CHAR,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WNDCLASSW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -30,7 +31,15 @@ mod bitmap;
 mod desktop;
 use bitmap::Bitmap;
 
+thread_local! {
+    /// How often the window heard of the wheel.
+    static WHEELS: Cell<u32> = const { Cell::new(0) };
+}
+
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_MOUSEWHEEL {
+        WHEELS.with(|wheels| wheels.set(wheels.get() + 1));
+    }
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
@@ -667,4 +676,94 @@ fn a_long_text_can_get_longer() {
         app.write(app.edits()[0], "x");
         assert_eq!(app.fields.text(&1).len(), 70_001);
     }
+}
+
+/// Eight fields of which about four can be seen, below the button 9.
+fn many(app: &mut App) {
+    let fields = (1..=8).fold(Group::column(), |fields, id| {
+        fields.with(Field::new(id, "Ô"))
+    });
+    let column = Group::column().gap(0.0).with(Button::new(9, "Trên"));
+    app.ui.show(column.with(fields.scroll(100)), Instant::now());
+    app.run();
+}
+
+/// In the window, and only what is seen of it.
+fn seen(app: &App, edit: HWND) -> RECT {
+    app.place(unsafe { GetParent(edit) }.unwrap())
+}
+
+#[test]
+fn it_scrolls_with_its_frame() {
+    let mut app = App::new();
+    many(&mut app);
+    let edits = app.edits();
+    assert_eq!(edits.len(), 8);
+    let mut now = Instant::now();
+    for turned in [0, -10, -10, -30, -60, -120, -120, -120, 30, 120] {
+        app.ui.mouse_wheel((40.0, 100.0), turned, now);
+        now += Duration::from_secs(1);
+        app.ui.tick(now);
+        app.run();
+        let view = (app.ui.area(&9).unwrap().bottom as i32, 200);
+        for (id, edit) in (1..).zip(&edits) {
+            let (area, all) = (app.ui.area(&id).unwrap(), app.place(*edit));
+            let (above, below) = (all.top - area.top as i32, area.bottom as i32 - all.bottom);
+            assert!(
+                above.abs_diff(below) <= 1 && above > 0,
+                "{id}: {above} {below}"
+            );
+            let seen = seen(&app, *edit);
+            let height = (all.bottom.min(view.1) - all.top.max(view.0)).max(0);
+            assert_eq!(seen.bottom - seen.top, height, "{id}");
+            assert!(height == 0 || seen.top >= view.0 && seen.bottom <= view.1);
+        }
+    }
+}
+
+#[test]
+fn it_comes_back_when_the_user_writes() {
+    let mut app = App::new();
+    many(&mut app);
+    let edit = app.edits()[0];
+    app.click(1);
+    let mut now = Instant::now();
+    app.ui.mouse_wheel((40.0, 100.0), -1200, now);
+    let mut look = |app: &mut App| {
+        for _ in 0..2 {
+            now += Duration::from_secs(1);
+            app.ui.tick(now);
+            app.run();
+        }
+        let seen = seen(app, edit);
+        seen.bottom - seen.top
+    };
+    assert_eq!(look(&mut app), 0);
+    assert_eq!(focus(), edit);
+    app.write(edit, "x");
+    assert!(look(&mut app) > 10);
+    assert_eq!(app.fields.text(&1), "x");
+}
+
+#[test]
+fn at_its_end_the_wheel_is_for_what_is_around_it() {
+    let mut app = App::new();
+    app.ui
+        .show(Field::new(1, "Ghi chú").lines(2), Instant::now());
+    app.run();
+    let several = app.edits()[0];
+    app.fields.set_text(&1, "1\n2\n3\n4");
+    let wheel = |edit: HWND, turned: i32| {
+        WHEELS.with(|wheels| wheels.set(0));
+        let turned = WPARAM((turned as usize) << 16 & 0xFFFF_0000);
+        unsafe { SendMessageW(edit, WM_MOUSEWHEEL, Some(turned), Some(LPARAM(0))) };
+        WHEELS.with(Cell::get)
+    };
+    assert_eq!(
+        [120, -120, -120].map(|turned| wheel(several, turned)),
+        [1, 0, 1]
+    );
+    app.ui.show(Field::new(1, "Ghi chú"), Instant::now());
+    app.run();
+    assert_eq!(wheel(app.edits()[0], 120), 1);
 }

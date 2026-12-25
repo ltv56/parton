@@ -13,6 +13,7 @@ mod label;
 mod layout;
 mod picker;
 mod progress;
+mod scroll;
 mod shadow;
 mod slider;
 mod switch;

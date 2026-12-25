@@ -15,18 +15,19 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement6,
-    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, ToggleState_Off, ToggleState_On,
-    TreeScope_Children, TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
-    UIA_EditControlTypeId, UIA_InvokePatternId, UIA_ProgressBarControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId, UIA_SelectionItemPatternId,
-    UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId,
+    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationScrollItemPattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    ToggleState_Off, ToggleState_On, TreeScope_Children, TreeScope_Descendants,
+    UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_EditControlTypeId, UIA_InvokePatternId,
+    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
+    UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_SliderControlTypeId,
+    UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, SW_SHOW, ShowWindow, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_GETOBJECT, WNDCLASSW, WS_POPUP,
+    PostQuitMessage, RegisterClassW, SW_SHOW, SendMessageW, ShowWindow, WINDOW_EX_STYLE, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_GETOBJECT, WNDCLASSW, WS_POPUP,
 };
 use windows::core::{Interface, w};
 
@@ -41,6 +42,7 @@ const PICK: u32 = WM_APP + 3;
 const SLIDE: u32 = WM_APP + 4;
 const WRITE: u32 = WM_APP + 5;
 const HIDE: u32 = WM_APP + 6;
+const LIST: u32 = WM_APP + 7;
 
 struct App {
     ui: Ui<&'static str>,
@@ -136,6 +138,18 @@ unsafe extern "system" fn wnd_proc(
                 app.fields.set_text(&"word", "secret");
             });
         }
+        LIST => {
+            with_app(|app| {
+                let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+                let list = names.into_iter().fold(Group::column(), |list, name| {
+                    list.with(Button::new(name, name))
+                });
+                let row = Group::row().with(list.scroll("list"));
+                app.ui.set_size((300.0, 100.0), Instant::now());
+                app.ui
+                    .show(row.with(Button::new("save", "Save")), Instant::now());
+            });
+        }
         TAB => {
             let _ = unsafe { SetFocus(Some(hwnd)) };
             with_app(|app| app.ui.focus_next(false));
@@ -145,6 +159,11 @@ unsafe extern "system" fn wnd_proc(
             unsafe { PostQuitMessage(0) };
         }
         _ => {}
+    }
+    // long after all that glides stands still
+    let now = Instant::now();
+    for now in [now, now + Duration::from_secs(1)] {
+        with_app(|app| app.ui.tick(now));
     }
     if let Some(changes) = with_app(|app| app.fields.update(&mut app.ui)).flatten() {
         changes.apply();
@@ -451,6 +470,40 @@ fn a_screen_reader_does_not_read_a_password() {
         unsafe { field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) };
     let text = text.and_then(|text| unsafe { text.CurrentValue() });
     assert!(text.is_err() || text.is_ok_and(|text| text.is_empty()));
+}
+
+#[test]
+fn a_screen_reader_goes_through_what_scrolls() {
+    let (window, client) = (Window::new(), automation());
+    window.post(LIST);
+    let names = |element: &IUIAutomationElement| {
+        let all = inside(&client, element).into_iter();
+        all.map(|(name, _)| name).collect::<Vec<_>>()
+    };
+    let list = || {
+        controls(&client, &window)
+            .into_iter()
+            .find(|(name, _)| name.is_empty())
+    };
+    assert!(soon(|| list().is_some()));
+    let (_, list) = list().unwrap();
+    // what is seen, and the next one
+    assert_eq!(names(&list), ["a", "b", "c", "d"]);
+    for next in ["d", "e", "f", "g", "h"] {
+        assert!(soon(|| names(&list)
+            .last()
+            .is_some_and(|last| last == next)));
+        let (_, last) = inside(&client, &list).pop().unwrap();
+        let show = unsafe { last.GetCurrentPatternAs(UIA_ScrollItemPatternId) };
+        let show: IUIAutomationScrollItemPattern = show.unwrap();
+        unsafe { show.ScrollIntoView() }.unwrap();
+    }
+    assert!(soon(|| !names(&list).contains(&"a".into())));
+    assert_eq!(names(&list).last().unwrap(), "h");
+    // It is still the same one when the app shows it again.
+    unsafe { SendMessageW(window.hwnd(), LIST, None, None) };
+    assert_eq!(names(&list).last().unwrap(), "h");
+    assert!(window.clicked.try_recv().is_err());
 }
 
 #[test]

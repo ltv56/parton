@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
-    EM_GETPASSWORDCHAR, EM_GETSEL, EM_LINESCROLL, EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETMARGINS,
-    EM_SETPASSWORDCHAR, EM_SETSEL,
+    EM_GETFIRSTVISIBLELINE, EM_GETPASSWORDCHAR, EM_GETSEL, EM_LINESCROLL, EM_REPLACESEL,
+    EM_SETLIMITTEXT, EM_SETMARGINS, EM_SETPASSWORDCHAR, EM_SETSEL,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -26,16 +26,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, EC_LEFTMARGIN,
     EC_RIGHTMARGIN, EN_CHANGE, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
     GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, PRF_CLIENT, PostMessageW, RegisterClassW, SPI_GETWHEELSCROLLLINES, SW_SHOWNA,
-    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_ENABLE, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE,
-    WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SIZE, WNDCLASSW, WNDPROC,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
+    GetWindowTextW, PRF_CLIENT, PostMessageW, RegisterClassW, SW_SHOWNA, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_ENABLE, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT,
+    WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
 };
 use windows::core::{HSTRING, w};
 
 use crate::field::{Kind, SIDE};
+use crate::scroll::wheel_lines;
 use crate::ui::PALE;
 use crate::{Area, Color, Theme, Ui};
 
@@ -70,7 +70,8 @@ pub enum FieldEvent {
 pub struct FieldChanges(Vec<Change>);
 
 enum Change {
-    Place(Rc<Input>, RECT, Rc<Style>),
+    /// With the style when anything else is new too.
+    Place(Rc<Input>, Place, Option<Rc<Style>>),
     Focus(Option<Rc<Input>>, HWND),
     Remove(Rc<Input>),
 }
@@ -95,9 +96,17 @@ struct Input {
     text: RefCell<String>,
     /// The app changes the text, not the user.
     quiet: Cell<bool>,
-    placed: Cell<RECT>,
+    placed: Cell<Place>,
     style: RefCell<Option<Rc<Style>>>,
     heard: Rc<Heard>,
+}
+
+/// Where an edit control is, in pixels.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Place {
+    all: RECT,
+    /// The rest is scrolled away.
+    seen: RECT,
 }
 
 /// What happened in the inputs since the last [`Fields::update`].
@@ -147,18 +156,22 @@ impl<Id: Clone + PartialEq> Fields<Id> {
     pub fn update(&mut self, ui: &mut Ui<Id>) -> Option<FieldChanges> {
         self.listen(ui);
         let mut changes = Vec::new();
-        let wanted: Vec<_> = ui.fields().map(|(field, at)| (field.clone(), at)).collect();
+        let wanted: Vec<_> = ui
+            .fields()
+            .map(|(field, area, window)| (field.clone(), area, window))
+            .collect();
         let (gone, stay) = std::mem::take(&mut self.inputs)
             .into_iter()
-            .partition(|(id, _)| !wanted.iter().any(|(field, _)| field.id == *id));
+            .partition(|(id, _)| !wanted.iter().any(|(field, ..)| field.id == *id));
         self.inputs = stay;
         // SAFETY: a window that is gone gives 0.
         let dpi = unsafe { GetDpiForWindow(self.window) }.max(1);
         let style = self.style(ui.theme(), dpi);
-        for (field, area) in &wanted {
+        for (field, area, window) in &wanted {
             let input = self.input(&field.id);
             let place = place(
                 *area,
+                *window,
                 dpi as f32 / 96.0,
                 style.line * i32::from(field.kind.lines),
             );
@@ -167,13 +180,13 @@ impl<Id: Clone + PartialEq> Fields<Id> {
             let same = same && *input.kind.borrow() == field.kind;
             if !same || input.placed.get() != place {
                 input.kind.replace(field.kind.clone());
-                changes.push(Change::Place(input, place, style.clone()));
+                changes.push(Change::Place(input, place, (!same).then(|| style.clone())));
             }
         }
         let focus = wanted
             .iter()
-            .find(|(field, _)| ui.focus() == Some(&field.id) && !field.kind.disabled);
-        let focus = focus.map(|(field, _)| self.input(&field.id));
+            .find(|(field, ..)| ui.focus() == Some(&field.id) && !field.kind.disabled);
+        let focus = focus.map(|(field, ..)| self.input(&field.id));
         // SAFETY: it only asks.
         let now = unsafe { GetFocus() };
         let ours = !now.is_invalid()
@@ -250,6 +263,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
                 }
                 Said::Entered => self.events.push_back((id.clone(), FieldEvent::Entered)),
                 Said::Changed => {
+                    ui.show_focus();
                     let event = (id.clone(), FieldEvent::Changed);
                     if self.events.back() != Some(&event) {
                         self.events.push_back(event);
@@ -285,7 +299,12 @@ impl FieldChanges {
     pub fn apply(self) {
         for change in self.0 {
             match change {
-                Change::Place(input, place, style) => input.place(place, style),
+                Change::Place(input, place, style) => {
+                    if let Some(style) = style {
+                        input.dress(style);
+                    }
+                    input.place(place);
+                }
                 Change::Remove(input) => input.remove(),
                 Change::Focus(input, window) => {
                     let to = input.map_or(window, |input| input.edit.get());
@@ -298,7 +317,8 @@ impl FieldChanges {
 }
 
 impl Input {
-    fn place(self: Rc<Self>, place: RECT, style: Rc<Style>) {
+    /// Makes it look and behave as the app wants.
+    fn dress(self: &Rc<Self>, style: Rc<Style>) {
         let several = self.kind.borrow().lines > 1;
         let mut focused = false;
         if !self.host.get().is_invalid() && self.several.get() != several {
@@ -311,8 +331,7 @@ impl Input {
         if self.host.get().is_invalid() {
             self.create();
         }
-        let (host, edit) = (self.host.get(), self.edit.get());
-        let (width, height) = (place.right - place.left, place.bottom - place.top);
+        let edit = self.edit.get();
         let font = WPARAM(style.font.0 as usize);
         // The old one goes away only when it is not used any more.
         let old = self.style.replace(Some(style));
@@ -336,13 +355,25 @@ impl Input {
             if SendMessageW(edit, EM_GETPASSWORDCHAR, None, None).0 as usize != letter.0 {
                 SendMessageW(edit, EM_SETPASSWORDCHAR, Some(letter), None);
             }
-            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-            let _ = SetWindowPos(host, None, place.left, place.top, width, height, flags);
-            let _ = ShowWindow(host, SW_SHOWNA);
             let _ = InvalidateRect(Some(edit), None, false);
             if focused {
                 let _ = SetFocus(Some(edit));
             }
+        }
+    }
+
+    fn place(&self, place: Place) {
+        let (host, Place { all, seen }) = (self.host.get(), place);
+        let size = |area: RECT| (area.right - area.left, area.bottom - area.top);
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: the windows are ours.
+        unsafe {
+            let (width, height) = size(all);
+            let (left, top) = (all.left - seen.left, all.top - seen.top);
+            let _ = SetWindowPos(self.edit.get(), None, left, top, width, height, flags);
+            let (width, height) = size(seen);
+            let _ = SetWindowPos(host, None, seen.left, seen.top, width, height, flags);
+            let _ = ShowWindow(host, SW_SHOWNA);
         }
         self.placed.set(place);
     }
@@ -538,21 +569,24 @@ impl Input {
         }
     }
 
-    fn wheel(&self, turned: i16) {
+    /// Returns false when it is at the end already.
+    fn wheel(&self, turned: i16) -> bool {
         const NOTCH: i32 = 120;
-        let mut lines = 3_u32;
-        let into = Some((&raw mut lines).cast());
-        // SAFETY: Windows writes one number to `lines`.
-        let _ =
-            unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, into, Default::default()) };
-        // Windows says -1 for a whole page.
-        let lines = lines.min(self.kind.borrow().lines.into()) as i32;
+        // no more than can be seen at once
+        let seen = self.kind.borrow().lines.into();
+        let lines = wheel_lines().map_or(seen, |lines| lines.min(seen)) as i32;
         // A touchpad turns it in small steps.
         let turned = self.turned.get() + i32::from(turned) * lines;
         self.turned.set(turned % NOTCH);
         let down = LPARAM((-turned / NOTCH) as isize);
-        // SAFETY: only numbers go into the message.
-        unsafe { SendMessageW(self.edit.get(), EM_LINESCROLL, None, Some(down)) };
+        let edit = self.edit.get();
+        // SAFETY: only numbers go into the messages.
+        unsafe {
+            let first = || SendMessageW(edit, EM_GETFIRSTVISIBLELINE, None, None);
+            let before = first();
+            SendMessageW(edit, EM_LINESCROLL, None, Some(down));
+            down.0 == 0 || first() != before
+        }
     }
 
     fn say(&self, said: Said) {
@@ -619,19 +653,34 @@ impl Drop for Style {
     }
 }
 
-/// Where the text is in the frame of a field, in pixels. `height` is for all lines that are seen.
-fn place(area: Area, scale: f32, height: i32) -> RECT {
-    let pixels = |units: f32| (units * scale).round() as i32;
-    let (top, bottom) = (pixels(area.top), pixels(area.bottom));
-    let left = pixels(area.left + SIDE);
-    let height = height.min(bottom - top);
-    let top = top + (bottom - top - height) / 2;
-    RECT {
-        left,
-        top,
-        right: pixels(area.right - SIDE).max(left),
-        bottom: top + height,
+/// Where the text is in the frame of a field. `height` is for all lines that are seen at once. The field is only seen
+/// in `window`.
+fn place(area: Area, window: Option<Area>, scale: f32, height: i32) -> Place {
+    let pixels = |area: Area| {
+        let edge = |units: f32| (units * scale).round() as i32;
+        RECT {
+            left: edge(area.left),
+            top: edge(area.top),
+            right: edge(area.right),
+            bottom: edge(area.bottom),
+        }
+    };
+    let mut all = pixels(Area {
+        left: area.left + SIDE,
+        right: (area.right - SIDE).max(area.left + SIDE),
+        ..area
+    });
+    let height = height.min(all.bottom - all.top);
+    all.top += (all.bottom - all.top - height) / 2;
+    all.bottom = all.top + height;
+    let mut seen = all;
+    if let Some(window) = window.map(pixels) {
+        seen.left = all.left.max(window.left);
+        seen.top = all.top.max(window.top);
+        seen.right = all.right.min(window.right).max(seen.left);
+        seen.bottom = all.bottom.min(window.bottom).max(seen.top);
     }
+    Place { all, seen }
 }
 
 /// Where the last word starts: before it are spaces, a new line or other signs.
@@ -720,12 +769,6 @@ unsafe extern "system" fn host_procedure(
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         };
         match msg {
-            WM_SIZE => {
-                let (width, height) = (lparam.0 & 0xFFFF, lparam.0 >> 16 & 0xFFFF);
-                let flags = SWP_NOZORDER | SWP_NOACTIVATE;
-                let edit = input.edit.get();
-                let _ = SetWindowPos(edit, None, 0, 0, width as i32, height as i32, flags);
-            }
             WM_COMMAND if lparam.0 == input.edit.get().0 as isize => {
                 match (wparam.0 >> 16) as u32 {
                     EN_CHANGE => {
@@ -814,10 +857,13 @@ unsafe extern "system" fn edit_procedure(
                 input.delete_word();
                 return LRESULT(0);
             }
-            // Without a scroll bar of its own it does not listen to the wheel.
-            (WM_MOUSEWHEEL, _) if input.several.get() => {
-                input.wheel((wparam.0 >> 16) as i16);
-                return LRESULT(0);
+            // Without a scroll bar of its own it does not listen to the wheel, and keeps it from the window.
+            (WM_MOUSEWHEEL, _) => {
+                if input.several.get() && input.wheel((wparam.0 >> 16) as i16) {
+                    return LRESULT(0);
+                }
+                // This one passes it on to the window around it.
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             // It would only beep.
             (WM_CHAR, TAB | CTRL_RETURN | ESCAPE) => return LRESULT(0),
