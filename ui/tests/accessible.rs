@@ -15,12 +15,13 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, HDESK, SetThreadDesktop};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
-    ToggleState_Off, ToggleState_On, TreeScope_Children, UIA_ButtonControlTypeId,
-    UIA_CheckBoxControlTypeId, UIA_InvokePatternId, UIA_ProgressBarControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId, UIA_SelectionItemPatternId,
-    UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement6,
+    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
+    UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
+    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
+    UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_TextControlTypeId,
+    UIA_TogglePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -28,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_GETOBJECT,
     WNDCLASSW, WS_POPUP,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, Interface, w};
 
 const ASKED: u32 = WM_APP;
 const RENAME: u32 = WM_APP + 1;
@@ -86,7 +87,7 @@ unsafe extern "system" fn wnd_proc(
                     .choice("small", "Small")
                     .choice("large", "Large");
                 let row = Group::row()
-                    .with(Button::new("save", "Save"))
+                    .with(Button::new("save", "Save").tip("Ctrl+S"))
                     .with(picker)
                     .with(Button::new("cancel", "Cancel").enabled(false));
                 app.ui.show(row, Instant::now());
@@ -323,6 +324,9 @@ fn a_screen_reader_finds_the_choices_in_their_picker() {
     let all = controls(&client, &window);
     let enabled = |at: usize| unsafe { all[at].1.CurrentIsEnabled().unwrap().as_bool() };
     assert_eq!([0, 1, 2].map(enabled), [true, true, false]);
+    let save: IUIAutomationElement6 = all[0].1.cast().unwrap();
+    let tip = unsafe { save.CurrentFullDescription() };
+    assert_eq!(tip.unwrap(), "Ctrl+S");
     let picker = all[1].1.clone();
     let choices = inside(&client, &picker);
     assert_eq!(names(&choices), "Small Large");

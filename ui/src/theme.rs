@@ -62,6 +62,9 @@ pub struct Theme {
     pub pill: Color,
     pub on_pill: Color,
     pub pill_shadows: Vec<Shadow>,
+    /// A tip, and what is written on it.
+    pub tip: Color,
+    pub on_tip: Color,
     /// The edge of buttons, cards and the like. See-through for none.
     pub border: Color,
     /// The line around the control that the keyboard is on.
@@ -162,6 +165,8 @@ impl Theme {
             field: Color::rgb(0xF3F2F5),
             track: Color::rgb(0xD3D2DA),
             handle: Color::rgb(0xFFFFFF),
+            tip: Color::rgb(0x2B2B31),
+            on_tip: Color::rgb(0xF4F3F7),
             pill: Color::rgb(0xFFFFFF),
             on_pill: Color::rgb(0x17171B),
             pill_shadows: vec![Shadow {
@@ -195,6 +200,8 @@ impl Theme {
             track: system_color(COLOR_BTNFACE),
             knob: system_color(COLOR_BTNTEXT),
             handle: system_color(COLOR_HIGHLIGHT),
+            tip: system_color(COLOR_WINDOW),
+            on_tip: system_color(COLOR_WINDOWTEXT),
             knob_shadows: Vec::new(),
             pill: system_color(COLOR_HIGHLIGHT),
             on_pill: system_color(COLOR_HIGHLIGHTTEXT),
@@ -235,6 +242,8 @@ impl Theme {
             field: Color::rgb(0x17171A),
             track: Color::rgb(0x46464F),
             handle: Color::rgb(0x5A85F8),
+            tip: Color::rgb(0x3A3A42),
+            on_tip: Color::rgb(0xF4F3F7),
             knob: Color::rgb(0xFFFFFF),
             knob_shadows: vec![Shadow {
                 color: Color::rgb(0).with_alpha(0.27),

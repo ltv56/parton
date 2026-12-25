@@ -1,0 +1,186 @@
+use std::time::{Duration, Instant};
+
+use parton::{Motion, animations_enabled};
+use windows::Foundation::Numerics::Vector2;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT,
+};
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
+use windows::core::Result;
+use windows_text::{TextFormat, TextLayout};
+
+use crate::ui::{Canvas, draw_border, sharp};
+use crate::{Area, Theme};
+
+/// How long the mouse has to rest on a control. Windows takes about as long.
+const DELAY: Duration = Duration::from_millis(500);
+const FADE: Duration = Duration::from_millis(120);
+const WIDEST: f32 = 260.0;
+const HIGHEST: f32 = 100_000.0;
+/// Around the text.
+const SIDE: f32 = 10.0;
+const TOP: f32 = 6.0;
+const RADIUS: f32 = 8.0;
+/// Between the control and the tip.
+const GAP: f32 = 8.0;
+/// Between the tip and the edge of the window.
+const EDGE: f32 = 4.0;
+
+/// The one tip that is there or will be.
+pub(crate) struct Tip {
+    /// The number of its control.
+    pub(crate) number: usize,
+    text: String,
+    state: State,
+}
+
+enum State {
+    Waits(Instant),
+    Shown(TextLayout, Motion),
+    /// The user did something, so it is in the way. It stays away until the mouse goes to something else.
+    Gone,
+}
+
+impl Tip {
+    /// `at_once` when there was another one until now: the user reads them one after the other.
+    pub(crate) fn new(number: usize, text: &str, at_once: bool, now: Instant) -> Self {
+        Self {
+            number,
+            text: text.into(),
+            state: State::Waits(if at_once {
+                now.checked_sub(DELAY).unwrap_or(now)
+            } else {
+                now
+            }),
+        }
+    }
+
+    pub(crate) fn is_for(&self, number: usize, text: &str) -> bool {
+        self.number == number && self.text == text
+    }
+
+    pub(crate) fn is_shown(&self) -> bool {
+        matches!(self.state, State::Shown(..))
+    }
+
+    pub(crate) fn is_moving(&self, now: Instant) -> bool {
+        matches!(&self.state, State::Shown(_, seen) if seen.is_moving(now))
+    }
+
+    pub(crate) fn go(&mut self) {
+        self.state = State::Gone;
+    }
+
+    /// Returns how long it still waits. When it does not, it is there from now on.
+    pub(crate) fn wait(&mut self, theme: &Theme, now: Instant) -> Option<Duration> {
+        let State::Waits(since) = self.state else {
+            return None;
+        };
+        let left = DELAY.saturating_sub(now.saturating_duration_since(since));
+        if !left.is_zero() {
+            return Some(left);
+        }
+        let format = TextFormat::new(&theme.font, theme.font_size);
+        let text = TextLayout::new(&self.text, &format, WIDEST, HIGHEST);
+        let mut seen = Motion::new(0.0);
+        let duration = if animations_enabled() {
+            FADE
+        } else {
+            Duration::ZERO
+        };
+        seen.ease_to(1.0, duration, now);
+        self.state = State::Shown(text, seen);
+        None
+    }
+
+    pub(crate) fn draw(&self, control: Area, window: (f32, f32), canvas: &Canvas) -> Result<()> {
+        let State::Shown(text, seen) = &self.state else {
+            return Ok(());
+        };
+        let Canvas {
+            target, theme, now, ..
+        } = *canvas;
+        let size = text.metrics();
+        let size = (
+            size.width.ceil() + 2.0 * SIDE,
+            size.height.ceil() + 2.0 * TOP,
+        );
+        let area = sharp(place(control, size, window), target);
+        let shape = D2D1_ROUNDED_RECT {
+            rect: area,
+            radiusX: RADIUS,
+            radiusY: RADIUS,
+        };
+        // SAFETY: the shape, the colours and the text outlive the calls, and the frame is open.
+        unsafe {
+            let brush = target.CreateSolidColorBrush(&theme.tip.d2d(), None)?;
+            brush.SetOpacity(seen.value(now));
+            target.FillRoundedRectangle(&shape, &brush);
+            draw_border(&shape, theme, &brush, target);
+            brush.SetColor(&theme.on_tip.d2d());
+            target.DrawTextLayout(
+                Vector2::new(area.left + SIDE, area.top + TOP),
+                text.as_interface::<IDWriteTextLayout>(),
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Under the middle of the control. Above it when there is no room, and never out of the window at the left or
+/// the top, where a text starts.
+fn place(control: Area, (width, height): (f32, f32), window: (f32, f32)) -> Area {
+    let middle = (control.left + control.right) / 2.0;
+    let left = (middle - width / 2.0)
+        .min(window.0 - EDGE - width)
+        .max(EDGE);
+    let under = control.bottom + GAP;
+    let above = control.top - GAP - height;
+    let top = if under + height + EDGE > window.1 && above >= EDGE {
+        above
+    } else {
+        under
+    };
+    Area {
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tip_stays_in_the_window() {
+        let window = (200.0, 100.0);
+        let at = |left: f32, top: f32| {
+            let control = Area {
+                left,
+                top,
+                right: left + 20.0,
+                bottom: top + 20.0,
+            };
+            let tip = place(control, (60.0, 30.0), window);
+            assert_eq!((tip.right - tip.left, tip.bottom - tip.top), (60.0, 30.0));
+            (tip.left, tip.top)
+        };
+        assert_eq!(at(90.0, 10.0), (70.0, 38.0));
+        assert_eq!(at(0.0, 10.0), (4.0, 38.0));
+        assert_eq!(at(180.0, 10.0), (136.0, 38.0));
+        assert_eq!(at(90.0, 60.0), (70.0, 22.0));
+        // no room on both sides
+        let control = Area {
+            left: 0.0,
+            top: 20.0,
+            right: 300.0,
+            bottom: 90.0,
+        };
+        let tip = place(control, (400.0, 30.0), window);
+        assert_eq!((tip.left, tip.top), (4.0, 98.0));
+    }
+}

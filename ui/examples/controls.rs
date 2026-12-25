@@ -121,7 +121,11 @@ impl App {
         let content = Group::column()
             .padding(24.0)
             .gap(12.0)
-            .with(Button::new(Id::Save, "Save changes").main())
+            .with(
+                Button::new(Id::Save, "Save changes")
+                    .tip("It only counts how often you save")
+                    .main(),
+            )
             .with(Button::new(Id::Close, close))
             .with(look)
             .with(count)
@@ -396,13 +400,16 @@ fn run(hwnd: HWND) -> Result<()> {
         }
         // nobody sees a minimized window, and it gets no WM_PAINT
         let seen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
+        let wait = with_app(|app| app.ui.tick(Instant::now())).flatten();
+        // rounded up, or it would ask a few times just before
+        let wait = wait.map_or(u32::MAX, |wait| wait.as_millis() as u32 + 1);
         let wanted = with_app(|app| app.ui.needs_frame()) == Some(true);
         if seen && wanted && frame.is_none() {
             frame = Some(HANDLE(timer.next_frame()?));
         }
         let handles = frame.as_slice();
         let woken = unsafe {
-            MsgWaitForMultipleObjectsEx(Some(handles), u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            MsgWaitForMultipleObjectsEx(Some(handles), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
         };
         if frame.is_some() && woken == WAIT_OBJECT_0 {
             frame = None;

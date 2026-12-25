@@ -17,6 +17,7 @@ use crate::accessibility::{CLICK, FOCUS, MOVE};
 use crate::layout::{Control, Layout};
 use crate::picker::{self, Choice, Track};
 use crate::shadow::{Shadows, scale};
+use crate::tip::Tip;
 use crate::{
     Area, Button, Checkbox, Item, Label, Shadow, Slider, Switch, Theme, checkbox, progress, slider,
     switch,
@@ -70,6 +71,9 @@ pub struct Ui<Id> {
     grip: f32,
     /// Where the user wants a slider, until the app asks.
     wanted: Option<(Id, f64)>,
+    tip: Option<Tip>,
+    /// The user did something with the mouse last, and not with the keyboard.
+    mouse_last: bool,
     /// Where the keyboard is.
     focus: Option<Id>,
     /// Only after the user touched the keyboard: with the mouse, the ring is in the way.
@@ -155,6 +159,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             held: None,
             grip: 0.0,
             wanted: None,
+            tip: None,
+            mouse_last: true,
             focus: None,
             focus_shown: false,
             active: true,
@@ -178,6 +184,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             shown.text = lay_out(&shown.control, &theme);
         }
         self.theme = theme;
+        // it has the old font
+        self.tip = None;
         if let Some(layout) = &mut self.layout {
             layout.measure_again();
         }
@@ -313,6 +321,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     /// For `WM_MOUSEMOVE`, and with None for `WM_MOUSELEAVE`.
     pub fn mouse_moved(&mut self, to: Option<(f32, f32)>, now: Instant) {
+        // Windows also tells where it is when it did not move.
+        self.mouse_last |= to.is_some() && to != self.mouse;
         self.mouse = to;
         self.slide();
         self.follow_mouse(now);
@@ -322,6 +332,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// the mouse button comes up outside the window.
     pub fn mouse_down(&mut self, at: (f32, f32), now: Instant) -> bool {
         self.mouse = Some(at);
+        self.mouse_last = true;
+        self.hide_tip();
         self.held = self.under_mouse().cloned();
         if self.held.is_some() {
             self.set_focus(self.held.clone(), false);
@@ -353,6 +365,58 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.follow_mouse(now);
     }
 
+    /// Ask after your messages, before [`needs_frame`](Self::needs_frame). Something can be about to happen without
+    /// a message: a tip shows up when the mouse rests for a while. Then it returns how long to wait at most, before
+    /// you ask again. With None there is nothing to wait for.
+    pub fn tick(&mut self, now: Instant) -> Option<Duration> {
+        if self.held.is_some() {
+            return None;
+        }
+        let old = self.tip.take();
+        let was_shown = old.as_ref().is_some_and(Tip::is_shown);
+        let Some(shown) = self.with_tip() else {
+            if was_shown {
+                self.needs_frame.set(true);
+            }
+            return None;
+        };
+        let (number, text) = (shown.number, shown.control.tip());
+        let mut tip = match old {
+            Some(tip) if tip.is_for(number, text) => tip,
+            _ => Tip::new(number, text, was_shown, now),
+        };
+        let wait = tip.wait(&self.theme, now);
+        if tip.is_shown() && !was_shown {
+            self.needs_frame.set(true);
+        }
+        self.tip = Some(tip);
+        wait
+    }
+
+    /// The control that should show its tip.
+    fn with_tip(&self) -> Option<&Shown<Id>> {
+        let shown = if self.mouse_last {
+            let mouse = self.mouse?;
+            self.shown.iter().find(|shown| shown.area.contains(mouse))
+        } else {
+            let focus = self.focus_at().filter(|_| self.focus_shown && self.active);
+            focus.map(|at| &self.shown[at])
+        };
+        shown.filter(|shown| !shown.control.tip().is_empty())
+    }
+
+    /// Until the mouse or the keyboard goes to something else.
+    fn hide_tip(&mut self) {
+        let Some(shown) = self.with_tip() else {
+            return;
+        };
+        let mut tip = Tip::new(shown.number, shown.control.tip(), false, Instant::now());
+        tip.go();
+        if self.tip.replace(tip).is_some_and(|old| old.is_shown()) {
+            self.needs_frame.set(true);
+        }
+    }
+
     /// Where the user moved a [`Slider`](crate::Slider). Ask after your messages, where you also ask
     /// [`needs_frame`](Self::needs_frame): a mouse sends many messages between two frames, and only the last
     /// place counts. Then call [`show`](Self::show) with the new value.
@@ -374,6 +438,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// For the Tab key, `back` when Shift is down. Goes to the next button, in the order of
     /// [`show`](Self::show), and from the last one to the first.
     pub fn focus_next(&mut self, back: bool) {
+        self.mouse_last = false;
         // A picker counts as one, the arrow keys go through its choices.
         let is_stop = |at: &usize| match self.track_of(*at) {
             Some(track) => *at == track.choices.start + track.chosen.unwrap_or(0),
@@ -406,6 +471,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// [`Slider`](crate::Slider) it returns None, and [`new_value`](Self::new_value) has the new value. It
     /// returns None everywhere else too.
     pub fn key(&mut self, key: Key) -> Option<Id> {
+        self.mouse_last = false;
+        self.hide_tip();
         let at = self.focus_at()?;
         let shown = &self.shown[at];
         if let Some(slider) = shown.control.as_slider() {
@@ -458,6 +525,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// For the Enter and the Space key. Returns the button that has the focus. One that is held with the
     /// mouse is not clicked twice.
     pub fn press_focused(&mut self, now: Instant) -> Option<Id> {
+        self.mouse_last = false;
+        self.hide_tip();
         let id = self.focus.clone().filter(|_| self.held.is_none())?;
         let control = &self.find(&id)?.control;
         if !control.is_enabled() || control.as_slider().is_some() {
@@ -657,7 +726,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 Control::Label(label) => shown.draw_label(label, target, theme)?,
             }
         }
-        let moving = self.shown.iter().any(|shown| shown.look.is_moving(now))
+        if let Some(tip) = &self.tip
+            && let Some(shown) = self.shown.iter().find(|shown| shown.number == tip.number)
+        {
+            tip.draw(shown.area, self.size, &canvas)?;
+        }
+        let moving = self.tip.as_ref().is_some_and(|tip| tip.is_moving(now))
+            || self.shown.iter().any(|shown| shown.look.is_moving(now))
             || self.tracks.iter().any(|track| track.at.is_moving(now));
         self.needs_frame.set(moving);
         Ok(())
@@ -754,6 +829,14 @@ impl<Id> Control<Id> {
             Control::Choice(choice) => choice.enabled,
             Control::Slider(slider) => slider.enabled,
             Control::Label(_) | Control::Progress(_) => false,
+        }
+    }
+
+    /// Empty for none.
+    pub(crate) fn tip(&self) -> &str {
+        match self {
+            Control::Button(button) => &button.tip,
+            _ => "",
         }
     }
 
@@ -934,7 +1017,7 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
 }
 
 /// Moves the edges to the nearest pixels, or a straight edge would be blurred.
-fn sharp(area: Area, target: &ID2D1DCRenderTarget) -> D2D_RECT_F {
+pub(crate) fn sharp(area: Area, target: &ID2D1DCRenderTarget) -> D2D_RECT_F {
     let scale = scale(target);
     let edge = |place: f32| (place * scale).round() / scale;
     D2D_RECT_F {

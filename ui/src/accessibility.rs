@@ -217,6 +217,9 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
         } else if control.id().is_some() {
             node.set_disabled();
         }
+        if !control.tip().is_empty() {
+            node.set_description(control.tip());
+        }
         node.set_bounds(bounds(area));
         nodes.push((NodeId(number as u64), node));
     }

@@ -15,6 +15,7 @@ mod shadow;
 mod slider;
 mod switch;
 mod theme;
+mod tip;
 mod ui;
 
 pub use accessibility::{Accessibility, Answer, Events};
