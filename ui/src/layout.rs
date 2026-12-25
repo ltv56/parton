@@ -3,8 +3,8 @@ use taffy::prelude::*;
 use taffy::{LayoutInput, LayoutOutput, Overflow, TaffyResult};
 
 use crate::picker::{self, Choice, Track};
-use crate::slider;
 use crate::{Button, Checkbox, Field, Label, Picker, Progress, Slider, Switch};
+use crate::{scroll, slider};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -166,10 +166,16 @@ impl<Id> Group<Id> {
     /// Takes the height that the others leave, and when that is not enough, the user can scroll. `id` is how Parton
     /// knows how far it was, so no two may have the same. You never get it back.
     ///
+    /// There is a bar at its right edge, so it keeps at least 12 free there.
+    ///
     /// Pass on the wheel with [`Ui::mouse_wheel`](crate::Ui::mouse_wheel).
     pub fn scroll(mut self, id: Id) -> Self {
         self.scroll = Some(id);
         self
+    }
+
+    fn sides(&self) -> f32 {
+        self.padding.unwrap_or(if self.card { 16.0 } else { 0.0 })
     }
 
     fn style(&self) -> Style {
@@ -182,7 +188,7 @@ impl<Id> Group<Id> {
                 AlignItems::STRETCH
             },
             gap: length(self.gap),
-            padding: length(self.padding.unwrap_or(if self.card { 16.0 } else { 0.0 })),
+            padding: length(self.sides()),
             ..room(self.fill)
         }
     }
@@ -434,7 +440,7 @@ fn node<Id: PartialEq>(
                 .map(|()| made)
         }
         What::Group(group) => {
-            let mut style = group.style();
+            let (mut style, sides) = (group.style(), group.sides());
             let before = found.scrolls.len();
             let scrolls = group.scroll.is_some();
             found.scrolls.extend(group.scroll);
@@ -442,7 +448,11 @@ fn node<Id: PartialEq>(
             let items = group.items.into_iter();
             let items: Vec<_> = items.map(|item| node(tree, item, column, found)).collect();
             // It can be as high as it wants.
-            style.flex_shrink = if scrolls { 0.0 } else { style.flex_shrink };
+            if scrolls {
+                style.flex_shrink = 0.0;
+                // so nothing is under the bar
+                style.padding.right = length(sides.max(scroll::BAR));
+            }
             // What scrolls takes the height that is left, so all around it do that too.
             let around = |style: Style| Style {
                 flex_grow: if in_column { 1.0 } else { style.flex_grow },

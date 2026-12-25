@@ -74,6 +74,10 @@ pub struct Ui<Id> {
     held: Option<Id>,
     /// How far the mouse was from the middle of the knob when it took a slider.
     grip: f32,
+    /// The mouse has the bar of this one, and how far below its top.
+    bar: Option<(Id, f32)>,
+    /// The mouse is on the bar of this one.
+    lit_bar: Option<usize>,
     /// Where the user wants a slider, until the app asks.
     wanted: Option<(Id, f64)>,
     tip: Option<Tip>,
@@ -172,6 +176,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             mouse: None,
             held: None,
             grip: 0.0,
+            bar: None,
+            lit_bar: None,
             wanted: None,
             tip: None,
             mouse_last: true,
@@ -366,13 +372,33 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.mouse_last |= to.is_some() && to != self.mouse;
         self.mouse = to;
         self.slide();
+        self.drag_bar(now);
         self.follow_mouse(now);
+    }
+
+    fn drag_bar(&mut self, now: Instant) {
+        if let (Some((id, grip)), Some((_, y))) = (&self.bar, self.mouse)
+            && let Some(scroll) = self.scrolls.iter_mut().find(|scroll| scroll.id == *id)
+        {
+            scroll.drag(y, *grip, now);
+            self.move_on(now);
+        }
+    }
+
+    fn bar_under_mouse(&self) -> Option<usize> {
+        let mouse = self.mouse?;
+        self.scrolls
+            .iter()
+            .rposition(|scroll| scroll.is_on_bar(mouse))
     }
 
     /// For `WM_MOUSEWHEEL`, with the upper half of its `wparam`. True when there is something to scroll under the
     /// mouse. It takes a moment to get there: call [`tick`](Self::tick) before each frame.
     pub fn mouse_wheel(&mut self, turned: i16, now: Instant) -> bool {
-        let Some(mouse) = self.mouse.filter(|_| self.held.is_none()) else {
+        let Some(mouse) = self
+            .mouse
+            .filter(|_| self.held.is_none() && self.bar.is_none())
+        else {
             return false;
         };
         // the innermost one first, and at its end the one around it
@@ -405,12 +431,19 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         }
     }
 
-    /// For `WM_LBUTTONDOWN`. True when it is on a control. Call `SetCapture` then, to hear of it when
+    /// For `WM_LBUTTONDOWN`. True when it is on a control or a scroll bar. Call `SetCapture` then, to hear of it when
     /// the mouse button comes up outside the window.
     pub fn mouse_down(&mut self, at: (f32, f32), now: Instant) -> bool {
         self.mouse = Some(at);
         self.mouse_last = true;
         self.hide_tip();
+        if let Some(bar) = self.bar_under_mouse() {
+            let scroll = &mut self.scrolls[bar];
+            self.bar = scroll.take(at.1, now).map(|grip| (scroll.id.clone(), grip));
+            self.move_on(now);
+            self.follow_mouse(now);
+            return true;
+        }
         self.held = self.under_mouse().cloned();
         if self.held.is_some() {
             self.set_focus(self.held.clone(), false);
@@ -428,6 +461,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn mouse_up(&mut self, at: (f32, f32), now: Instant) -> Option<Id> {
         self.mouse = Some(at);
         self.slide();
+        self.drag_bar(now);
+        self.bar = None;
         let clicked = self.over().filter(|over| self.held.as_ref() == Some(*over));
         // A click into a field only puts the keyboard there.
         let clicked = clicked.filter(|id| !self.fields().any(|(field, _)| field.id == **id));
@@ -441,6 +476,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// [`mouse_up`](Self::mouse_up) too if you like, it does nothing then.
     pub fn mouse_lost(&mut self, now: Instant) {
         self.held = None;
+        self.bar = None;
         self.follow_mouse(now);
     }
 
@@ -449,7 +485,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// wait at most, before you ask again. With None there is nothing to wait for.
     pub fn tick(&mut self, now: Instant) -> Option<Duration> {
         self.move_on(now);
-        if self.held.is_some() {
+        if self.held.is_some() || self.bar.is_some() {
             return None;
         }
         let old = self.tip.take();
@@ -757,6 +793,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     fn under_mouse(&self) -> Option<&Id> {
+        if self.bar.is_some() || self.bar_under_mouse().is_some() {
+            return None;
+        }
         let mouse = self.mouse?;
         let mut over = self
             .shown
@@ -767,6 +806,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     /// Sends every button to where it should be, now that something about the mouse changed.
     fn follow_mouse(&mut self, now: Instant) {
+        let bar = match &self.bar {
+            Some((id, _)) => self.scrolls.iter().position(|scroll| scroll.id == *id),
+            None => self.bar_under_mouse().filter(|_| self.held.is_none()),
+        };
+        if self.lit_bar != bar {
+            self.lit_bar = bar;
+            self.needs_frame.set(true);
+        }
         let over = self.over().cloned();
         for shown in &mut self.shown {
             let id = shown.id();
@@ -840,6 +887,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 }
                 Control::Label(label) => shown.draw_label(label, target, theme),
             })?;
+        }
+        for (at, scroll) in self.scrolls.iter().enumerate() {
+            if let Some(thumb) = scroll.thumb() {
+                let lit = self.lit_bar == Some(at);
+                within(Some(scroll.window), thumb, target, || {
+                    scroll.draw(thumb, lit, &canvas)
+                })?;
+            }
         }
         if let Some(tip) = &self.tip
             && let Some(shown) = self.shown.iter().find(|shown| shown.number == tip.number)

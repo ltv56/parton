@@ -312,3 +312,123 @@ fn draw(ui: &mut Ui<u32>, now: Instant) -> Bitmap {
     bitmap.draw(&surface, paint).unwrap();
     bitmap
 }
+
+/// Where the bar shows its thumb, as the first and the last line of pixels.
+fn thumb(ui: &mut Ui<u32>, now: Instant) -> Option<(u32, u32)> {
+    let picture = draw(ui, now);
+    let lines = (36..264).filter(|y| picture.pixel(294, *y) != 0);
+    let lines: Vec<_> = lines.collect();
+    Some((*lines.first()?, *lines.last()?))
+}
+
+/// The text is white, so the thumb shows on black.
+fn with_bar(count: u32, now: Instant) -> Ui<u32> {
+    let mut ui = window(content(count), now);
+    ui.set_theme(
+        Theme {
+            button_height: 36.0,
+            ..Theme::dark()
+        },
+        now,
+    );
+    ui
+}
+
+#[test]
+fn a_bar_shows_how_far_it_is() {
+    let mut now = Instant::now();
+    assert_eq!(thumb(&mut with_bar(3, now), now), None);
+    let mut ui = with_bar(20, now);
+    let (top, bottom) = thumb(&mut ui, now).unwrap();
+    assert!((38..=40).contains(&top), "{top}");
+    // it sees 228 of 720
+    assert!((60..=80).contains(&(bottom - top)), "{top} {bottom}");
+    for _ in 0..40 {
+        wheel(&mut ui, -120, &mut now);
+    }
+    let end = thumb(&mut ui, now).unwrap();
+    assert!((259..=261).contains(&end.1), "{end:?}");
+    let long = thumb(&mut with_bar(2000, now), now).unwrap();
+    assert!(long.1 - long.0 >= 30, "{long:?}");
+}
+
+#[test]
+fn the_mouse_can_take_the_bar() {
+    let now = Instant::now();
+    let mut ui = with_bar(20, now);
+    let (start, end) = thumb(&mut ui, now).unwrap();
+    assert!(ui.mouse_down((294.0, start as f32 + 10.0), now));
+    assert_eq!(top(&ui, 0), 36.0);
+    // It stays on it when the mouse goes to the side, and nothing else lights up or gets clicked.
+    ui.mouse_moved(Some((100.0, start as f32 + 60.0)), now);
+    let moved = thumb(&mut ui, now).unwrap();
+    assert!((49..=51).contains(&(moved.0 - start)), "{moved:?}");
+    assert_eq!(moved.1 - moved.0, end - start);
+    ui.mouse_moved(Some((100.0, 900.0)), now);
+    assert_eq!(ui.area(&19).unwrap().bottom, 264.0);
+    assert_eq!(ui.mouse_up((100.0, 100.0), now), None);
+    let there = top(&ui, 0);
+    ui.mouse_moved(Some((100.0, 200.0)), now);
+    assert_eq!(top(&ui, 0), there);
+    // another window took the mouse
+    let (start, _) = thumb(&mut ui, now).unwrap();
+    ui.mouse_down((294.0, start as f32 + 1.0), now);
+    ui.mouse_lost(now);
+    ui.mouse_moved(Some((294.0, 250.0)), now);
+    assert_eq!(top(&ui, 0), there);
+}
+
+#[test]
+fn a_click_beside_the_thumb_goes_on_by_a_page() {
+    let now = Instant::now();
+    let mut ui = with_bar(20, now);
+    assert!(ui.mouse_down((294.0, 250.0), now));
+    assert_eq!(ui.mouse_up((294.0, 250.0), now), None);
+    ui.tick(now + SECOND);
+    assert_eq!(top(&ui, 0), 36.0 - 228.0);
+    ui.mouse_down((294.0, 40.0), now + SECOND);
+    ui.mouse_up((294.0, 40.0), now + SECOND);
+    ui.tick(now + 2 * SECOND);
+    assert_eq!(top(&ui, 0), 36.0);
+}
+
+#[test]
+fn nothing_is_under_the_bar() {
+    let now = Instant::now();
+    let wide = || {
+        Group::row()
+            .with(Group::column().fill())
+            .with(Button::new(0, "Nút"))
+    };
+    for (padding, right) in [(0.0, 288.0), (20.0, 280.0)] {
+        let list = Group::column().padding(padding).with(wide()).scroll(LIST);
+        let ui = window(Group::column().with(list), now);
+        assert_eq!(ui.area(&0).unwrap().right, right);
+    }
+}
+
+#[test]
+fn only_the_bar_lights_up_while_the_mouse_has_it() {
+    let now = Instant::now();
+    let mut ui = window(content(20), now);
+    ui.set_theme(two_colours(), now);
+    ui.mouse_moved(None, now);
+    let colours = |ui: &mut Ui<u32>| {
+        let picture = draw(ui, now + SECOND);
+        (picture.pixel(3, 150), picture.pixel(294, 50))
+    };
+    let (blue, faint) = colours(&mut ui);
+    ui.mouse_moved(Some((294.0, 50.0)), now);
+    assert!(ui.needs_frame());
+    let (_, lit) = colours(&mut ui);
+    assert_ne!(lit, faint);
+    ui.mouse_down((294.0, 50.0), now);
+    ui.mouse_moved(Some((3.0, 50.0)), now);
+    assert_eq!(colours(&mut ui), (blue, lit));
+    let first = ui.area(&0).unwrap();
+    ui.mouse_moved(Some((3.0, first.top + 1.0)), now);
+    assert_eq!(draw(&mut ui, now + SECOND).pixel(3, 40), blue);
+    ui.mouse_up((3.0, 50.0), now);
+    assert_eq!(colours(&mut ui).1, faint);
+    assert_ne!(draw(&mut ui, now + SECOND).pixel(3, 50), blue);
+}

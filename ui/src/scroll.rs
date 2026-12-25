@@ -1,15 +1,23 @@
 use std::time::{Duration, Instant};
 
 use parton::{Motion, animations_enabled};
+use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETWHEELSCROLLLINES, SystemParametersInfoW, WHEEL_DELTA,
 };
 
 use crate::Area;
 use crate::layout::Place;
+use crate::ui::{Canvas, sharp};
+use windows::core::Result;
 
 /// For each line that Windows wants for one notch of the wheel. With the usual 3 lines it is as far as in a browser.
 const LINE: f32 = 32.0;
+/// The part at the right edge that belongs to the bar.
+pub(crate) const BAR: f32 = 12.0;
+const THUMB: f32 = 6.0;
+/// Short enough for a long list, and still something to take hold of.
+const SHORTEST: f32 = 32.0;
 const GLIDE: Duration = Duration::from_millis(200);
 
 /// A part of the window that shows a piece of what is in it.
@@ -24,6 +32,8 @@ pub(crate) struct Scroll<Id> {
     at: Motion,
     /// Where it was at the last look.
     now: f32,
+    /// Where it is now.
+    area: Area,
     /// How far up it moves what is in it, with all that are around it.
     pub(crate) up: f32,
     /// What can be seen of it.
@@ -40,6 +50,7 @@ impl<Id: PartialEq> Scroll<Id> {
             to: old.map_or(0.0, |old| old.to),
             at: old.map_or(Motion::new(0.0), |old| old.at),
             now: old.map_or(0.0, |old| old.now),
+            area: Area::default(),
             up: 0.0,
             window: Area::default(),
         }
@@ -61,7 +72,8 @@ impl<Id> Scroll<Id> {
         self.now = self.at.value(now).clamp(0.0, self.end());
         let outer = self.home.inside.map(|at| &outer[at]);
         let up = outer.map_or(0.0, |outer| outer.up);
-        self.window = self.home.area.up(up);
+        self.area = self.home.area.up(up);
+        self.window = self.area;
         if let Some(outer) = outer {
             self.window = self.window.both(outer.window);
         }
@@ -98,6 +110,83 @@ impl<Id> Scroll<Id> {
             self.jump(to);
         }
         true
+    }
+
+    /// What the user can take hold of. None when all of it is seen.
+    pub(crate) fn thumb(&self) -> Option<Area> {
+        let (from, length, free) = self.track()?;
+        let top = from + free * self.now / self.end();
+        let right = self.area.right - (BAR - THUMB) / 2.0;
+        Some(Area {
+            left: right - THUMB,
+            top,
+            right,
+            bottom: top + length,
+        })
+    }
+
+    /// Where the thumb starts, how long it is, and how far it can go.
+    fn track(&self) -> Option<(f32, f32, f32)> {
+        const GAP: f32 = (BAR - THUMB) / 2.0;
+        let room = self.height() - 2.0 * GAP;
+        if self.end() <= 0.0 || room <= 0.0 {
+            return None;
+        }
+        let length = (room * self.height() / self.content)
+            .max(SHORTEST)
+            .min(room);
+        Some((self.area.top + GAP, length, room - length))
+    }
+
+    pub(crate) fn is_on_bar(&self, (x, y): (f32, f32)) -> bool {
+        self.window.contains((x, y)) && x >= self.area.right - BAR && self.track().is_some()
+    }
+
+    /// The mouse went down on the bar. Next to the thumb it goes on by a page. Returns how far below the top of the
+    /// thumb the mouse has it.
+    pub(crate) fn take(&mut self, y: f32, now: Instant) -> Option<f32> {
+        let thumb = self.thumb()?;
+        if (thumb.top..thumb.bottom).contains(&y) {
+            return Some(y - thumb.top);
+        }
+        let page = if y < thumb.top {
+            -self.height()
+        } else {
+            self.height()
+        };
+        self.go(self.to + page, true, now);
+        None
+    }
+
+    /// The mouse has the thumb, and is at `y` now.
+    pub(crate) fn drag(&mut self, y: f32, grip: f32, now: Instant) {
+        if let Some((from, _, free)) = self.track()
+            && free > 0.0
+        {
+            self.go((y - grip - from) / free * self.end(), false, now);
+        }
+    }
+
+    /// Clearer with the mouse on it.
+    pub(crate) fn draw(&self, thumb: Area, lit: bool, canvas: &Canvas) -> Result<()> {
+        let Canvas { target, theme, .. } = *canvas;
+        let alpha = if lit || theme.border.alpha > 0.0 {
+            0.6
+        } else {
+            0.28
+        };
+        let shape = D2D1_ROUNDED_RECT {
+            rect: sharp(thumb, target),
+            radiusX: THUMB / 2.0,
+            radiusY: THUMB / 2.0,
+        };
+        // SAFETY: the shape and the colour outlive the calls, and the frame is open.
+        unsafe {
+            let ink = theme.on_window.with_alpha(alpha).d2d();
+            let brush = target.CreateSolidColorBrush(&ink, None)?;
+            target.FillRoundedRectangle(&shape, &brush);
+        }
+        Ok(())
     }
 
     fn jump(&mut self, to: f32) {
