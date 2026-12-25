@@ -90,6 +90,59 @@ fn dim(hwnd: HWND) -> Result<()> {
 cargo run --example overlay
 ```
 
+### Effects
+
+`EffectSurface` is for a window with shapes that melt together, soft shadows and glows, which moves or changes all the time. The effect is a pixel shader of your own, and the CPU runs it. A graphics driver would take about 50 MB and a quarter of a second to start. Create the window with `WS_EX_NOREDIRECTIONBITMAP`.
+
+You tell Parton where each shape can be seen, and it runs the shader only there, and only for the shapes that are near. Shadows have no edges, so they run for one point in 2x2 pixels or fewer.
+
+```hlsl
+// src/glow.hlsl
+cbuffer App : register(b1) { float4 Colour; float4 Circle[8]; };
+
+float soft(float2 p, uint shapes) { return 0; }
+
+float4 effect(float2 p, uint shapes, float layer) {
+    float cover = 0;
+    EACH_SHAPE(i, shapes) {
+        cover = max(cover, .5 - (distance(p, Circle[i].xy) - Circle[i].z) / FramePixel);
+    }
+    return Colour * saturate(cover);
+}
+```
+
+The `parton-shader` crate compiles it in `build.rs`, so your app does not need the compiler. Its documentation has all that a shader can use.
+
+```rust,ignore
+fn main() {
+    parton_shader::build("src/glow.hlsl");
+}
+```
+
+```rust
+use parton::{EffectSurface, Shape};
+use windows::core::Result;
+
+/// `glow` is `include_bytes!(concat!(env!("OUT_DIR"), "/glow.effect"))`.
+fn show(hwnd: *mut std::ffi::c_void, dpi: f32, glow: &[u8]) -> Result<EffectSurface> {
+    let surface = EffectSurface::new(hwnd, dpi, glow)?;
+    let (x, y, radius) = (60.0, 40.0, 24.0);
+    let params = [[0.2, 0.5, 1.0, 1.0], [x, y, radius, 0.0]];
+    let circle = Shape { left: x, right: x, top: y, bottom: y, reach: radius, soft_reach: None };
+    // the last part draws text and icons over the effect with Direct2D
+    surface.draw((240, 160), &params, &[circle], |_frame| Ok(()))?;
+    Ok(surface)
+}
+```
+
+`FrameTimer` tells when to draw the next frame while something moves. It is a handle to wait for next to your messages, so there is no thread, and nothing runs when all stands still.
+
+[examples/effect](examples/effect) is a bar with drops that melt into it. Its shadow and its drops let the mouse through:
+
+```sh
+cargo run --release -p effect-example
+```
+
 ### Motion
 
 `Motion` moves a number to a target over time: an opacity, a position, a size. It has no timer and draws nothing. Ask it for the value of each frame, and stop the timer when it no longer moves.

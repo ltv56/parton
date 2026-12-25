@@ -1,5 +1,5 @@
-//! What needs a real desktop. The pixels of a frame are checked by the unit tests in
-//! `src/effect.rs`: `cargo test --test effect -- --ignored`.
+//! What needs a real desktop: `cargo test --test effect -- --ignored`. The pixels of a frame are checked
+//! by the unit tests in `src/effect.rs`.
 
 use parton::{EffectFrame, EffectSurface};
 use windows::Win32::Foundation::{COLORREF, E_FAIL, HWND};
@@ -83,6 +83,14 @@ fn on_screen(x: i32, y: i32) -> i32 {
 
 fn assert_near(seen: i32, want: i32) {
     assert!((seen - want).abs() <= 2, "{seen}, want {want}");
+}
+
+#[test]
+fn the_effect_in_the_readme_compiles() {
+    let readme = include_str!("../README.md");
+    let (_, rest) = readme.split_once("```hlsl\n").unwrap();
+    let (source, _) = rest.split_once("```").unwrap();
+    parton_shader::compile(source, "README.md").unwrap();
 }
 
 #[test]
