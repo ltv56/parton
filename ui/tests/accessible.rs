@@ -6,7 +6,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Picker, Slider, Switch, Theme, Ui};
+use parton_ui::{
+    Accessibility, Button, Checkbox, Group, Label, Picker, Progress, Slider, Switch, Theme, Ui,
+};
 use windows::Win32::Foundation::{GENERIC_ALL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -16,9 +18,9 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
     IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
     ToggleState_Off, ToggleState_On, TreeScope_Children, UIA_ButtonControlTypeId,
-    UIA_CheckBoxControlTypeId, UIA_InvokePatternId, UIA_RadioButtonControlTypeId,
-    UIA_RangeValuePatternId, UIA_SelectionItemPatternId, UIA_SliderControlTypeId,
-    UIA_TextControlTypeId, UIA_TogglePatternId,
+    UIA_CheckBoxControlTypeId, UIA_InvokePatternId, UIA_ProgressBarControlTypeId,
+    UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId, UIA_SelectionItemPatternId,
+    UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -100,7 +102,10 @@ unsafe extern "system" fn wnd_proc(
                 let slider = Slider::new("size", "Size", value)
                     .range(10.0, 60.0)
                     .step(5.0);
-                app.ui.show(slider, Instant::now());
+                let column = Group::column()
+                    .with(slider)
+                    .with(Progress::new("Download", 0.25));
+                app.ui.show(column, Instant::now());
             });
         }
         TAB => {
@@ -344,7 +349,7 @@ fn a_screen_reader_finds_the_choices_in_their_picker() {
 }
 
 #[test]
-fn a_screen_reader_moves_a_slider() {
+fn a_screen_reader_moves_a_slider_and_reads_a_progress() {
     let (window, client) = (Window::new(), automation());
     window.post(SLIDE);
     assert!(soon(|| controls(&client, &window)[0].0 == "Size"));
@@ -360,6 +365,17 @@ fn a_screen_reader_moves_a_slider() {
         assert_eq!(range.CurrentValue(), Ok(20.0));
         assert!(!range.CurrentIsReadOnly().unwrap().as_bool());
         range.SetValue(43.0).unwrap();
+        let progress = controls(&client, &window).remove(1).1;
+        assert_eq!(name(&progress), "Download");
+        assert_eq!(
+            progress.CurrentControlType(),
+            Ok(UIA_ProgressBarControlTypeId)
+        );
+        let done: IUIAutomationRangeValuePattern = progress
+            .GetCurrentPatternAs(UIA_RangeValuePatternId)
+            .unwrap();
+        assert_eq!(done.CurrentValue(), Ok(25.0));
+        assert!(done.CurrentIsReadOnly().unwrap().as_bool());
     }
     assert!(soon(|| {
         window.post(SLIDE);

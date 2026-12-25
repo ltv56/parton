@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
 use parton_ui::{
-    Accessibility, Button, Checkbox, Group, Key, Label, Picker, Slider, Switch, Theme, Ui,
+    Accessibility, Button, Checkbox, Group, Key, Label, Picker, Progress, Slider, Switch, Theme, Ui,
 };
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
@@ -126,7 +126,8 @@ impl App {
             .with(look)
             .with(count)
             .with(size)
-            .with(corners);
+            .with(corners)
+            .with(Progress::new("Saved of 40", self.saved as f32 / 40.0));
         self.ui.show(content, Instant::now());
     }
 
@@ -442,7 +443,7 @@ fn main() -> Result<()> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (420.0 * scale) as i32,
-            (404.0 * scale) as i32,
+            (424.0 * scale) as i32,
             None,
             None,
             Some(instance),

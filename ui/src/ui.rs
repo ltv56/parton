@@ -18,7 +18,8 @@ use crate::layout::{Control, Layout};
 use crate::picker::{self, Choice, Track};
 use crate::shadow::{Shadows, scale};
 use crate::{
-    Area, Button, Checkbox, Item, Label, Shadow, Slider, Switch, Theme, checkbox, slider, switch,
+    Area, Button, Checkbox, Item, Label, Shadow, Slider, Switch, Theme, checkbox, progress, slider,
+    switch,
 };
 
 const SIDE: f32 = 15.0;
@@ -37,6 +38,8 @@ const PRESS: Spring = Spring {
 
 /// How much is left of the colours of something that can't be used now.
 const PALE: f32 = 0.42;
+/// How long a progress line takes to get to where it is now.
+const FILL: Duration = Duration::from_millis(250);
 /// How fast a button goes down when a key presses it. With `PRESS` it gets about as small as with the mouse.
 const TAP: f32 = 40.0;
 const BORDER: f32 = 1.0;
@@ -230,11 +233,17 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let before = std::mem::take(&mut self.shown);
         let tracks = std::mem::take(&mut self.tracks);
         let (layout, content) = Layout::new(content.into());
-        let mut labels = before.iter().filter(|old| old.id().is_none());
+        let of_kind = |kind: fn(&Control<Id>) -> bool| {
+            let before = before.iter();
+            before.filter(move |old| kind(&old.control))
+        };
+        let mut labels = of_kind(|old| matches!(old, Control::Label(_)));
+        let mut lines = of_kind(|old| matches!(old, Control::Progress(_)));
         let shown = content.controls.into_iter().map(|control| {
             let old = match &control {
                 // They have no name, so the first one stays the first one.
                 Control::Label(_) => labels.next(),
+                Control::Progress(_) => lines.next(),
                 _ => before.iter().find(|old| old.id() == control.id()),
             };
             let on = control.part();
@@ -245,6 +254,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 // It is under the mouse, not on its way there.
                 Some(_) if control.as_slider().is_some() && self.held.as_ref() == control.id() => {
                     look.on = Motion::new(on);
+                }
+                Some(_) if matches!(control, Control::Progress(_)) => {
+                    let duration = if animations_enabled() {
+                        FILL
+                    } else {
+                        Duration::ZERO
+                    };
+                    look.on.ease_to(on, duration, now);
                 }
                 Some(_) => swing(&mut look.on, on, now),
                 None => self.next += 1,
@@ -636,6 +653,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     picker::draw_choice(area, &shown.text, look, &canvas)?;
                 }
                 Control::Slider(_) => slider::draw(area, look, focused, &canvas)?,
+                Control::Progress(_) => progress::draw(area, look, &canvas)?,
                 Control::Label(label) => shown.draw_label(label, target, theme)?,
             }
         }
@@ -716,14 +734,14 @@ impl Look {
 
 impl<Id> Control<Id> {
     /// None for what only tells something.
-    fn id(&self) -> Option<&Id> {
+    pub(crate) fn id(&self) -> Option<&Id> {
         match self {
             Control::Button(button) => Some(&button.id),
             Control::Switch(switch) => Some(&switch.id),
             Control::Checkbox(checkbox) => Some(&checkbox.id),
             Control::Choice(choice) => Some(&choice.id),
             Control::Slider(slider) => Some(&slider.id),
-            Control::Label(_) => None,
+            Control::Label(_) | Control::Progress(_) => None,
         }
     }
 
@@ -735,7 +753,7 @@ impl<Id> Control<Id> {
             Control::Checkbox(checkbox) => checkbox.enabled,
             Control::Choice(choice) => choice.enabled,
             Control::Slider(slider) => slider.enabled,
-            Control::Label(_) => false,
+            Control::Label(_) | Control::Progress(_) => false,
         }
     }
 
@@ -753,6 +771,7 @@ impl<Id> Control<Id> {
             Control::Checkbox(Checkbox { ticked, .. }) => *ticked,
             Control::Choice(Choice { chosen, .. }) => *chosen,
             Control::Slider(slider) => return slider.part(),
+            Control::Progress(progress) => return progress.part(),
             Control::Button(_) | Control::Label(_) => false,
         })
     }
@@ -777,6 +796,7 @@ impl<Id> Shown<Id> {
             }
             Control::Switch(_) => switch::SIZE,
             Control::Slider(_) => (slider::SMALLEST, slider::HEIGHT),
+            Control::Progress(_) => (slider::SMALLEST, progress::HEIGHT),
             Control::Checkbox(_) => {
                 let (width, height) = self.measure_text(room - checkbox::TEXT, false);
                 (width + checkbox::TEXT, height.max(checkbox::HEIGHT))
@@ -889,7 +909,9 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
             (button.text.as_str(), theme.font_size, weight, true)
         }
         Control::Choice(choice) => (choice.text.as_str(), theme.font_size, 500, true),
-        Control::Switch(_) | Control::Slider(_) => ("", theme.font_size, 400, true),
+        Control::Switch(_) | Control::Slider(_) | Control::Progress(_) => {
+            ("", theme.font_size, 400, true)
+        }
         Control::Checkbox(checkbox) => (checkbox.text.as_str(), theme.font_size, 400, false),
         Control::Label(label) => {
             let (size, weight) = if label.title {
