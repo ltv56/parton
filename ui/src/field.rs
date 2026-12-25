@@ -11,7 +11,7 @@ const FOCUS_LINE: f32 = 1.5;
 /// Around the one that has the keyboard.
 const GLOW: f32 = 4.0;
 
-/// Something to write a line of text in.
+/// Something to write in: one line, or a few with [`Field::lines`].
 ///
 /// This is only its frame and its place. The text is in [`Fields`](crate::Fields), and without that it stays
 /// empty.
@@ -28,6 +28,8 @@ pub(crate) struct Kind {
     pub(crate) hint: String,
     pub(crate) password: bool,
     pub(crate) disabled: bool,
+    /// How many can be seen at once. For more than one, the text can have any number.
+    pub(crate) lines: u16,
 }
 
 impl<Id> Field<Id> {
@@ -41,6 +43,7 @@ impl<Id> Field<Id> {
                 hint: String::new(),
                 password: false,
                 disabled: false,
+                lines: 1,
             },
         }
     }
@@ -56,6 +59,13 @@ impl<Id> Field<Id> {
     /// the user look at it for a moment, leave it out for that long.
     pub fn password(mut self) -> Self {
         self.kind.password = true;
+        self
+    }
+
+    /// With more than one, long lines wrap, Enter starts a new one, and Ctrl+Enter is what Enter is in the others.
+    /// So many are seen at once, and the text can have more: then it scrolls.
+    pub fn lines(mut self, lines: u16) -> Self {
+        self.kind.lines = lines.max(1);
         self
     }
 

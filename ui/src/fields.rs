@@ -7,24 +7,28 @@ use std::sync::Once;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FillRect, GetDC, GetTextMetricsW, HBRUSH, HDC, HFONT, InvalidateRect,
-    PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-    TEXTMETRICW, TRANSPARENT,
+    CreateSolidBrush, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetTextMetricsW, HBRUSH, HDC, HFONT,
+    InvalidateRect, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{EM_GETPASSWORDCHAR, EM_SETMARGINS, EM_SETPASSWORDCHAR};
+use windows::Win32::UI::Controls::{
+    EM_GETPASSWORDCHAR, EM_LINESCROLL, EM_SETMARGINS, EM_SETPASSWORDCHAR,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+    EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+    VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, EC_LEFTMARGIN,
-    EC_RIGHTMARGIN, EN_CHANGE, EN_SETFOCUS, ES_AUTOHSCROLL, GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC,
-    GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, PRF_CLIENT,
-    PostMessageW, RegisterClassW, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_ENABLE, WM_ERASEBKGND, WM_KEYDOWN, WM_NCCREATE,
+    EC_RIGHTMARGIN, EN_CHANGE, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
+    GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, PRF_CLIENT, PostMessageW, RegisterClassW, SPI_GETWHEELSCROLLLINES, SW_SHOWNA,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_ENABLE, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE,
     WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SIZE, WNDCLASSW, WNDPROC,
     WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
 };
@@ -80,6 +84,10 @@ struct Input {
     /// Nobody sees it. Windows takes the name of an edit control from the text before it.
     label: Cell<HWND>,
     kind: RefCell<Kind>,
+    /// It has more than one line. That can't change later.
+    several: Cell<bool>,
+    /// What the wheel turned since the last whole line, in 120ths of one.
+    turned: Cell<i32>,
     /// The window procedure that it had before.
     procedure: Cell<WNDPROC>,
     /// The text until the edit control is there.
@@ -148,7 +156,11 @@ impl<Id: Clone + PartialEq> Fields<Id> {
         let style = self.style(ui.theme(), dpi);
         for (field, area) in &wanted {
             let input = self.input(&field.id);
-            let place = place(*area, dpi as f32 / 96.0, style.line);
+            let place = place(
+                *area,
+                dpi as f32 / 96.0,
+                style.line * i32::from(field.kind.lines),
+            );
             let old = input.style.borrow().clone();
             let same = old.is_some_and(|old| Rc::ptr_eq(&old, &style));
             let same = same && *input.kind.borrow() == field.kind;
@@ -206,6 +218,8 @@ impl<Id: Clone + PartialEq> Fields<Id> {
             edit: Cell::default(),
             label: Cell::default(),
             kind: RefCell::default(),
+            several: Cell::new(false),
+            turned: Cell::new(0),
             procedure: Cell::new(None),
             text: RefCell::default(),
             quiet: Cell::new(false),
@@ -284,6 +298,15 @@ impl FieldChanges {
 
 impl Input {
     fn place(self: Rc<Self>, place: RECT, style: Rc<Style>) {
+        let several = self.kind.borrow().lines > 1;
+        let mut focused = false;
+        if !self.host.get().is_invalid() && self.several.get() != several {
+            // SAFETY: it only asks.
+            focused = unsafe { GetFocus() } == self.edit.get();
+            let text = self.text();
+            self.remove();
+            self.text.replace(text);
+        }
         if self.host.get().is_invalid() {
             self.create();
         }
@@ -316,6 +339,9 @@ impl Input {
             let _ = SetWindowPos(host, None, place.left, place.top, width, height, flags);
             let _ = ShowWindow(host, SW_SHOWNA);
             let _ = InvalidateRect(Some(edit), None, false);
+            if focused {
+                let _ = SetFocus(Some(edit));
+            }
         }
         self.placed.set(place);
     }
@@ -361,12 +387,19 @@ impl Input {
             );
             // without it only the name is missing
             self.label.set(label.unwrap_or_default());
-            let text = HSTRING::from(self.text.take());
+            let text = to_windows(&self.text.take());
+            let several = self.kind.borrow().lines > 1;
+            self.several.set(several);
+            let lines = if several {
+                ES_MULTILINE | ES_AUTOVSCROLL
+            } else {
+                ES_AUTOHSCROLL
+            };
             let edit = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("EDIT"),
                 &text,
-                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(lines as u32),
                 0,
                 0,
                 0,
@@ -406,7 +439,7 @@ impl Input {
         unsafe {
             let mut text = vec![0; GetWindowTextLengthW(edit) as usize + 1];
             let length = GetWindowTextW(edit, &mut text);
-            String::from_utf16_lossy(&text[..length as usize])
+            String::from_utf16_lossy(&text[..length as usize]).replace("\r\n", "\n")
         }
     }
 
@@ -418,7 +451,7 @@ impl Input {
         }
         self.quiet.set(true);
         // SAFETY: the text outlives the call.
-        let _ = unsafe { SetWindowTextW(edit, &HSTRING::from(text)) };
+        let _ = unsafe { SetWindowTextW(edit, &to_windows(text)) };
         self.quiet.set(false);
     }
 
@@ -453,7 +486,12 @@ impl Input {
                     style.hint[usize::from(self.kind.borrow().disabled)],
                 );
                 SetBkMode(picture, TRANSPARENT);
-                let how = DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS;
+                let lines = if self.several.get() {
+                    DT_WORDBREAK
+                } else {
+                    DT_SINGLELINE
+                };
+                let how = DT_NOPREFIX | DT_END_ELLIPSIS | lines;
                 DrawTextW(picture, &mut hint, &mut client, how);
                 SelectObject(picture, font);
             }
@@ -463,6 +501,23 @@ impl Input {
             let _ = DeleteDC(picture);
             let _ = EndPaint(edit, &paint);
         }
+    }
+
+    fn wheel(&self, turned: i16) {
+        const NOTCH: i32 = 120;
+        let mut lines = 3_u32;
+        let into = Some((&raw mut lines).cast());
+        // SAFETY: Windows writes one number to `lines`.
+        let _ =
+            unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, into, Default::default()) };
+        // Windows says -1 for a whole page.
+        let lines = lines.min(self.kind.borrow().lines.into()) as i32;
+        // A touchpad turns it in small steps.
+        let turned = self.turned.get() + i32::from(turned) * lines;
+        self.turned.set(turned % NOTCH);
+        let down = LPARAM((-turned / NOTCH) as isize);
+        // SAFETY: only numbers go into the message.
+        unsafe { SendMessageW(self.edit.get(), EM_LINESCROLL, None, Some(down)) };
     }
 
     fn say(&self, said: Said) {
@@ -529,19 +584,24 @@ impl Drop for Style {
     }
 }
 
-/// Where the text is in the frame of a field, in pixels.
-fn place(area: Area, scale: f32, line: i32) -> RECT {
+/// Where the text is in the frame of a field, in pixels. `height` is for all lines that are seen.
+fn place(area: Area, scale: f32, height: i32) -> RECT {
     let pixels = |units: f32| (units * scale).round() as i32;
     let (top, bottom) = (pixels(area.top), pixels(area.bottom));
     let left = pixels(area.left + SIDE);
-    let line = line.min(bottom - top);
-    let top = top + (bottom - top - line) / 2;
+    let height = height.min(bottom - top);
+    let top = top + (bottom - top - height) / 2;
     RECT {
         left,
         top,
         right: pixels(area.right - SIDE).max(left),
-        bottom: top + line,
+        bottom: top + height,
     }
+}
+
+/// An edit control ends a line with two letters.
+fn to_windows(text: &str) -> HSTRING {
+    HSTRING::from(text.replace("\r\n", "\n").replace('\n', "\r\n"))
 }
 
 /// For each letter of a password.
@@ -639,6 +699,7 @@ unsafe extern "system" fn edit_procedure(
     const TAB: u16 = VK_TAB.0;
     const RETURN: u16 = VK_RETURN.0;
     const ESCAPE: u16 = VK_ESCAPE.0;
+    const CTRL_RETURN: u16 = 10;
     // SAFETY: it is a child of the window that owns the input, so it goes away first.
     unsafe {
         let input = &*(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Input);
@@ -648,7 +709,9 @@ unsafe extern "system" fn edit_procedure(
                 input.say(Said::Tab { back });
                 return LRESULT(0);
             }
-            (WM_KEYDOWN, RETURN) => {
+            (WM_KEYDOWN, RETURN)
+                if !input.several.get() || GetKeyState(VK_CONTROL.0.into()) < 0 =>
+            {
                 // a key that stays down enters once
                 if lparam.0 & 1 << 30 == 0 {
                     input.say(Said::Entered);
@@ -667,8 +730,14 @@ unsafe extern "system" fn edit_procedure(
                 input.paint();
                 return LRESULT(0);
             }
+            // Without a scroll bar of its own it does not listen to the wheel.
+            (WM_MOUSEWHEEL, _) if input.several.get() => {
+                input.wheel((wparam.0 >> 16) as i16);
+                return LRESULT(0);
+            }
             // It would only beep.
-            (WM_CHAR, TAB | RETURN | ESCAPE) => return LRESULT(0),
+            (WM_CHAR, TAB | CTRL_RETURN | ESCAPE) => return LRESULT(0),
+            (WM_CHAR, RETURN) if !input.several.get() => return LRESULT(0),
             _ => {}
         }
         CallWindowProcW(input.procedure.get(), hwnd, msg, wparam, lparam)

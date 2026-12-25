@@ -924,7 +924,11 @@ impl<Id> Shown<Id> {
             Control::Switch(_) => switch::SIZE,
             Control::Slider(_) => (slider::SMALLEST, slider::HEIGHT),
             Control::Progress(_) => (slider::SMALLEST, progress::HEIGHT),
-            Control::Field(_) => (slider::SMALLEST, theme.button_height),
+            Control::Field(field) => {
+                let more = f32::from(field.kind.lines - 1);
+                let line = self.measure_text(room, true).1;
+                (slider::SMALLEST, theme.button_height + more * line)
+            }
             Control::Checkbox(_) => {
                 let (width, height) = self.measure_text(room - checkbox::TEXT, false);
                 (width + checkbox::TEXT, height.max(checkbox::HEIGHT))

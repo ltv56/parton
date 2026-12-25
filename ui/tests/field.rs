@@ -9,16 +9,18 @@ use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 use windows::Win32::Graphics::Gdi::{
     BitBlt, GetDC, InvalidateRect, MapWindowPoints, ReleaseDC, SRCCOPY, UpdateWindow,
 };
-use windows::Win32::UI::Controls::{EM_GETPASSWORDCHAR, EM_SETSEL};
+use windows::Win32::UI::Controls::{
+    EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_GETPASSWORDCHAR, EM_SETSEL,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, IsWindowEnabled, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN,
-    VK_SHIFT, VK_TAB,
+    GetFocus, IsWindowEnabled, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE,
+    VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetClientRect,
     IsWindow, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, SW_SHOW,
     SendMessageW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CHAR, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WNDCLASSW, WS_POPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WNDCLASSW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -508,4 +510,78 @@ fn the_keyboard_comes_back_when_it_is_on_again() {
         app.run();
         assert_eq!(focus(), place);
     }
+}
+
+#[test]
+fn it_can_have_several_lines() {
+    let mut app = App::new();
+    let line = {
+        let place = app.place(app.edits()[0]);
+        place.bottom - place.top
+    };
+    let one = app.ui.area(&1).unwrap();
+    let show = |app: &mut App, lines| {
+        let field = Field::new(1, "Ghi chú").lines(lines);
+        app.ui.show(Group::column().with(field), Instant::now());
+        // once is enough for all of it
+        app.fields.update(&mut app.ui).unwrap().apply();
+        app.edits()[0]
+    };
+    app.fields.set_text(&1, "một\nhai");
+    app.click(1);
+    let edit = show(&mut app, 4);
+    // the text and the keyboard stay with it
+    assert_eq!(app.fields.text(&1), "một\nhai");
+    assert_eq!(focus(), edit);
+    assert_eq!(app.events(), []);
+    let (area, place) = (app.ui.area(&1).unwrap(), app.place(edit));
+    assert_eq!(place.bottom - place.top, 4 * line);
+    let grown = (area.bottom - area.top) - (one.bottom - one.top);
+    assert!((grown - 3.0 * line as f32).abs() < 3.0, "{grown} {line}");
+    assert!(place.top > area.top as i32 + 4 && place.bottom < area.bottom as i32 - 4);
+
+    unsafe { SendMessageW(edit, EM_SETSEL, Some(WPARAM(99)), Some(LPARAM(99))) };
+    app.key(edit, VK_RETURN);
+    app.write(edit, "ba");
+    assert_eq!(app.fields.text(&1), "một\nhai\nba");
+    assert_eq!(app.events(), [(1, FieldEvent::Changed)]);
+    let mut keys = [0; 256];
+    keys[VK_CONTROL.0 as usize] = 0x80;
+    unsafe { SetKeyboardState(&keys) }.unwrap();
+    app.key(edit, VK_RETURN);
+    unsafe { SetKeyboardState(&[0; 256]) }.unwrap();
+    app.write(edit, "\n");
+    assert_eq!(app.events(), [(1, FieldEvent::Entered)]);
+    assert_eq!(app.fields.text(&1), "một\nhai\nba");
+    // Long ones wrap.
+    app.fields.set_text(&1, &"chữ ".repeat(60));
+    let lines = unsafe { SendMessageW(edit, EM_GETLINECOUNT, None, None) }.0;
+    assert!(lines > 3, "{lines}");
+
+    app.fields.set_text(&1, "một");
+    let edit = show(&mut app, 1);
+    assert_eq!((focus(), app.fields.text(&1)), (edit, "một".into()));
+}
+
+#[test]
+fn the_wheel_scrolls_several_lines() {
+    let mut app = App::new();
+    app.ui
+        .show(Field::new(1, "Ghi chú").lines(3), Instant::now());
+    app.run();
+    let edit = app.edits()[0];
+    app.fields.set_text(&1, "1\n2\n3\n4\n5\n6\n7\n8\n9");
+    let wheel = |turned: i32| {
+        let turned = WPARAM((turned as usize) << 16 & 0xFFFF_0000);
+        unsafe {
+            SendMessageW(edit, WM_MOUSEWHEEL, Some(turned), Some(LPARAM(0)));
+            SendMessageW(edit, EM_GETFIRSTVISIBLELINE, None, None).0
+        }
+    };
+    let down = wheel(-120);
+    assert!((1..=3).contains(&down), "{down}");
+    assert_eq!(wheel(120), 0);
+    // a touchpad
+    assert_eq!([0; 4].map(|_| wheel(-30))[3], down);
+    assert_eq!(app.events(), []);
 }
