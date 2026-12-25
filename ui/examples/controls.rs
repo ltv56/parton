@@ -11,11 +11,15 @@ use parton_ui::{
     Accessibility, Button, Checkbox, Field, FieldEvent, Fields, Group, Key, Label, Picker,
     Progress, Slider, Switch, Theme, Ui,
 };
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{
+    HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, ScreenToClient,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
@@ -34,8 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOZORDER,
     SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED,
     WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE,
-    WM_SYSCOLORCHANGE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{BOOL, Result, w};
 
@@ -55,6 +59,7 @@ enum Id {
     Name,
     Word,
     Note,
+    Page,
 }
 
 struct App {
@@ -154,7 +159,8 @@ impl App {
                     .password()
                     .enabled(!name.is_empty()),
             )
-            .with(Field::new(Id::Note, "Note").hint("Note").lines(3));
+            .with(Field::new(Id::Note, "Note").hint("Note").lines(3))
+            .scroll(Id::Page);
         self.ui.show(content, Instant::now());
     }
 
@@ -257,7 +263,7 @@ fn clicked(hwnd: HWND, id: Id) {
             follow_theme(hwnd);
         }
         // The user let go of it. An app can save the value now.
-        Id::Corners | Id::Name | Id::Word | Id::Note => {}
+        Id::Corners | Id::Name | Id::Word | Id::Note | Id::Page => {}
         Id::Count => {
             with_app(|app| {
                 app.uncounted = !app.uncounted;
@@ -377,6 +383,20 @@ unsafe extern "system" fn wnd_proc(
         WM_PAINT => paint(hwnd),
         WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED => {
             mouse(hwnd, msg, lparam);
+        }
+        WM_MOUSEWHEEL => {
+            let place = |shift: u32| i32::from((lparam.0 >> shift) as i16);
+            let mut at = POINT {
+                x: place(0),
+                y: place(16),
+            };
+            let _ = unsafe { ScreenToClient(hwnd, &mut at) };
+            let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+            let (at, turned) = (
+                (at.x as f32 / scale, at.y as f32 / scale),
+                (wparam.0 >> 16) as i16,
+            );
+            with_app(|app| app.ui.mouse_wheel(at, turned, Instant::now()));
         }
         WM_KEYDOWN => {
             let repeated = lparam.0 & 1 << 30 != 0;
