@@ -90,6 +90,32 @@ fn dim(hwnd: HWND) -> Result<()> {
 cargo run --example overlay
 ```
 
+### Motion
+
+`Motion` moves a number to a target over time: an opacity, a position, a size. It has no timer and draws nothing. Ask it for the value of each frame, and stop the timer when it no longer moves.
+
+```rust
+use parton::{LayeredSurface, Motion, animations_enabled};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HWND;
+use windows::core::Result;
+
+/// Starts to fade a bar in or out. It can come in the middle of another fade.
+fn fade(opacity: &mut Motion, target: f32) {
+    let duration = Duration::from_millis(if animations_enabled() { 250 } else { 0 });
+    opacity.spring_to(target, duration, Instant::now());
+}
+
+/// Call this for the timer. Returns whether the timer is still needed.
+fn next_frame(opacity: &Motion, hwnd: HWND) -> Result<bool> {
+    let now = Instant::now();
+    LayeredSurface::set_opacity(hwnd.0, (255.0 * opacity.value(now)).round() as u8)?;
+    Ok(opacity.is_moving(now))
+}
+```
+
+`ease_to` starts at full speed and slows down, which suits something that appears. `spring_to` starts from the speed it already has, which suits a target that can change halfway, such as the hover of a button.
+
 ### Text
 
 Parton has no text code of its own. Use [windows-text](https://crates.io/crates/windows-text) from Microsoft to lay out and measure text, and draw the layout on the frame:

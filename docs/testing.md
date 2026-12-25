@@ -30,6 +30,8 @@ cargo run --example overlay
 
 - It appears over other windows, and the window you were typing in keeps the focus.
 - The line changes every few seconds and fades in.
+- It gets fainter while you drag it, also when you grab it in the middle of a fade.
+- With "Animation effects" off in the settings of Windows (Accessibility, Visual effects), nothing fades.
 - A click on a corner, outside the round shape, reaches the window below.
 - Drag it to a monitor with another scaling. After you let go it has the new size, with its centre in the same place.
 - Right-click it. It closes, the terminal shows no error, and the exit code is 0.
