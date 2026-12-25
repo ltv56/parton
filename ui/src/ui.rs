@@ -38,7 +38,7 @@ const PRESS: Spring = Spring {
 };
 
 /// How much is left of the colours of something that can't be used now.
-const PALE: f32 = 0.42;
+pub(crate) const PALE: f32 = 0.42;
 /// How long a progress line takes to get to where it is now.
 const FILL: Duration = Duration::from_millis(250);
 /// How fast a button goes down when a key presses it. With `PRESS` it gets about as small as with the mouse.
@@ -760,8 +760,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 }
                 Control::Slider(_) => slider::draw(area, &shown.text, look, focused, &canvas)?,
                 Control::Progress(_) => progress::draw(area, look, &canvas)?,
-                Control::Field(_) => {
-                    let focused = (self.active || self.typing) && self.focus_at() == Some(at);
+                Control::Field(field) => {
+                    let active = (self.active || self.typing) && !field.kind.disabled;
+                    let focused = active && self.focus_at() == Some(at);
                     field::draw(area, focused, &canvas)?;
                 }
                 Control::Label(label) => shown.draw_label(label, target, theme)?,
@@ -870,7 +871,7 @@ impl<Id> Control<Id> {
             Control::Checkbox(checkbox) => checkbox.enabled,
             Control::Choice(choice) => choice.enabled,
             Control::Slider(slider) => slider.enabled,
-            Control::Field(_) => true,
+            Control::Field(field) => !field.kind.disabled,
             Control::Label(_) | Control::Progress(_) => false,
         }
     }

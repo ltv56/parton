@@ -27,6 +27,7 @@ pub(crate) struct Kind {
     pub(crate) name: String,
     pub(crate) hint: String,
     pub(crate) password: bool,
+    pub(crate) disabled: bool,
 }
 
 impl<Id> Field<Id> {
@@ -39,6 +40,7 @@ impl<Id> Field<Id> {
                 name: name.into(),
                 hint: String::new(),
                 password: false,
+                disabled: false,
             },
         }
     }
@@ -54,6 +56,13 @@ impl<Id> Field<Id> {
     /// the user look at it for a moment, leave it out for that long.
     pub fn password(mut self) -> Self {
         self.kind.password = true;
+        self
+    }
+
+    /// One that is off is pale, and neither the mouse nor the keyboard reaches it. Its text stays, and the app can
+    /// still change it.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.kind.disabled = !enabled;
         self
     }
 }
@@ -81,6 +90,8 @@ pub(crate) fn draw(area: D2D_RECT_F, focused: bool, canvas: &Canvas) -> Result<(
             target.DrawRoundedRectangle(&grown(&shape, GLOW / 2.0), &brush, GLOW, None);
         }
         brush.SetColor(&color.d2d());
+        // Only the line gets pale. The edit control lies on the rest, and it can't be see-through.
+        brush.SetOpacity(canvas.opacity);
         target.DrawRoundedRectangle(&grown(&shape, -line / 2.0), &brush, line, None);
     }
     Ok(())

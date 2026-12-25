@@ -11,7 +11,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Controls::{EM_GETPASSWORDCHAR, EM_SETSEL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+    GetFocus, IsWindowEnabled, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_ESCAPE, VK_RETURN,
+    VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetClientRect,
@@ -448,4 +449,63 @@ fn a_password_is_not_shown() {
     assert!(picture(edit).pixels() != dots);
     assert_eq!(app.edits(), [edit]);
     assert_eq!(app.fields.text(&1), "khác ừ");
+}
+
+#[test]
+fn one_that_is_off_lets_nobody_in() {
+    let mut app = App::new();
+    let edit = app.edits()[0];
+    let show = |app: &mut App, on| {
+        let field = Field::new(1, "Tên").enabled(on);
+        let row = Group::row().with(field).with(Button::new(3, "Lưu"));
+        app.ui.show(row, Instant::now());
+        app.run();
+    };
+    let theme = Theme {
+        field: Color::rgb(0),
+        on_window: Color::rgb(0xC80000),
+        ..Theme::dark()
+    };
+    app.ui.set_theme(theme, Instant::now());
+    app.fields.set_text(&1, "██");
+    let ink = || picture(edit).pixel(6, 8);
+    show(&mut app, true);
+    app.click(1);
+    assert_eq!((focus(), ink()), (edit, 0xC80000));
+
+    show(&mut app, false);
+    assert_eq!((focus(), ink()), (app.hwnd, 0x540000));
+    assert!(!unsafe { IsWindowEnabled(edit) }.as_bool());
+    let area = app.ui.area(&1).unwrap();
+    assert!(
+        !app.ui
+            .mouse_down((area.left + 4.0, area.top + 4.0), Instant::now())
+    );
+    for _ in 0..2 {
+        app.ui.focus_next(false);
+        app.run();
+        assert_eq!(focus(), app.hwnd);
+        assert_eq!(app.ui.press_focused(Instant::now()), Some(3));
+    }
+    app.fields.set_text(&1, "█");
+    assert_eq!(app.fields.text(&1), "█");
+    assert_eq!(app.events(), []);
+
+    show(&mut app, true);
+    assert_eq!(ink(), 0xC80000);
+    assert!(unsafe { IsWindowEnabled(edit) }.as_bool());
+}
+
+/// Such as a name that is off while it is saved.
+#[test]
+fn the_keyboard_comes_back_when_it_is_on_again() {
+    let mut app = App::new();
+    let edit = app.edits()[0];
+    app.click(1);
+    for (on, place) in [(false, app.hwnd), (true, edit)] {
+        app.ui
+            .show(Field::new(1, "Tên").enabled(on), Instant::now());
+        app.run();
+        assert_eq!(focus(), place);
+    }
 }

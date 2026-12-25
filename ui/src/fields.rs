@@ -16,7 +16,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{EM_GETPASSWORDCHAR, EM_SETMARGINS, EM_SETPASSWORDCHAR};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
+    EnableWindow, GetFocus, GetKeyState, SetFocus, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, EC_LEFTMARGIN,
@@ -24,13 +24,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, PRF_CLIENT,
     PostMessageW, RegisterClassW, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
     SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_ERASEBKGND, WM_KEYDOWN, WM_NCCREATE, WM_NCDESTROY,
-    WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SIZE, WNDCLASSW, WNDPROC, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
+    WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_ENABLE, WM_ERASEBKGND, WM_KEYDOWN, WM_NCCREATE,
+    WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_SIZE, WNDCLASSW, WNDPROC,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
 };
 use windows::core::{HSTRING, w};
 
 use crate::field::{Kind, SIDE};
+use crate::ui::PALE;
 use crate::{Area, Color, Theme, Ui};
 
 /// The texts of the [`Field`](crate::Field)s in a window.
@@ -107,8 +108,9 @@ struct Style {
     font: HFONT,
     /// The height of a line, in pixels.
     line: i32,
-    ink: COLORREF,
-    pale: COLORREF,
+    /// For the text, and for the text of one that is off.
+    ink: [COLORREF; 2],
+    hint: [COLORREF; 2],
     paper: COLORREF,
     brush: HBRUSH,
 }
@@ -157,7 +159,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
         }
         let focus = wanted
             .iter()
-            .find(|(field, _)| ui.focus() == Some(&field.id));
+            .find(|(field, _)| ui.focus() == Some(&field.id) && !field.kind.disabled);
         let focus = focus.map(|(field, _)| self.input(&field.id));
         // SAFETY: it only asks.
         let now = unsafe { GetFocus() };
@@ -298,11 +300,14 @@ impl Input {
                 let both = WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize);
                 SendMessageW(edit, EM_SETMARGINS, Some(both), Some(LPARAM(0)));
             }
-            let (name, password) = {
-                let kind = self.kind.borrow();
-                (HSTRING::from(kind.name.as_str()), kind.password)
-            };
-            let _ = SetWindowTextW(self.label.get(), &name);
+            let Kind {
+                name,
+                password,
+                disabled,
+                ..
+            } = self.kind.borrow().clone();
+            let _ = SetWindowTextW(self.label.get(), &HSTRING::from(name));
+            let _ = EnableWindow(edit, !disabled);
             let letter = WPARAM(if password { DOT } else { 0 });
             if SendMessageW(edit, EM_GETPASSWORDCHAR, None, None).0 as usize != letter.0 {
                 SendMessageW(edit, EM_SETPASSWORDCHAR, Some(letter), None);
@@ -443,7 +448,10 @@ impl Input {
                 && GetWindowTextLengthW(edit) == 0
             {
                 let font = SelectObject(picture, style.font.into());
-                SetTextColor(picture, style.pale);
+                SetTextColor(
+                    picture,
+                    style.hint[usize::from(self.kind.borrow().disabled)],
+                );
                 SetBkMode(picture, TRANSPARENT);
                 let how = DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS;
                 DrawTextW(picture, &mut hint, &mut client, how);
@@ -474,6 +482,7 @@ impl Style {
             COLORREF(part(color.red, 0) | part(color.green, 8) | part(color.blue, 16))
         };
         let paper = color(theme.field);
+        let both = |ink| [color(ink), color(theme.field.mix(ink, PALE))];
         // SAFETY: the name outlives the call, and the DC is given back with the font it had.
         unsafe {
             let font = CreateFontW(
@@ -501,8 +510,8 @@ impl Style {
             Self {
                 font,
                 line: metrics.tmHeight.max(1),
-                ink: color(theme.on_window),
-                pale: color(theme.quiet),
+                ink: both(theme.on_window),
+                hint: both(theme.quiet),
                 paper,
                 brush: CreateSolidBrush(paper),
             }
@@ -602,7 +611,7 @@ unsafe extern "system" fn host_procedure(
             WM_CTLCOLOREDIT => {
                 if let Some(style) = &*input.style.borrow() {
                     let dc = HDC(wparam.0 as _);
-                    SetTextColor(dc, style.ink);
+                    SetTextColor(dc, style.ink[usize::from(input.kind.borrow().disabled)]);
                     SetBkColor(dc, style.paper);
                     return LRESULT(style.brush.0 as isize);
                 }
@@ -651,6 +660,8 @@ unsafe extern "system" fn edit_procedure(
                 let _ = PostMessageW(Some(input.parent), msg, wparam, lparam);
                 return LRESULT(0);
             }
+            // Windows already keeps the user out. If the edit control knew, it would not use our colours.
+            (WM_ENABLE, _) => return LRESULT(0),
             (WM_ERASEBKGND, _) => return LRESULT(1),
             (WM_PAINT, _) => {
                 input.paint();
