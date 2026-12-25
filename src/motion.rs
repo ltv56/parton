@@ -100,6 +100,18 @@ impl Motion {
         );
     }
 
+    /// Adds `speed` to the speed it has, in units per second, and lets `spring` bring it back to its
+    /// target. Something that stands still wobbles, and something on its way gets there with a swing.
+    pub fn kick(&mut self, speed: f32, spring: Spring, now: Instant) {
+        let speed = self.at(now).1 + speed;
+        self.go(
+            self.to,
+            spring.duration(),
+            now,
+            Curve::Spring { speed, spring },
+        );
+    }
+
     fn go(&mut self, target: f32, duration: Duration, now: Instant, curve: Curve) {
         *self = Self {
             from: self.value(now),
@@ -442,5 +454,53 @@ mod tests {
             assert_eq!(motion.value(now), 5.0, "{stiffness} {damping}");
             assert!(!motion.is_moving(now), "{stiffness} {damping}");
         }
+    }
+
+    #[test]
+    fn a_kick_changes_only_the_speed() {
+        let start = Instant::now();
+        for spring in SPRINGS {
+            let mut motion = Motion::new(0.0);
+            motion.swing_to(100.0, SPRINGS[1], start);
+            for at in [50, 90] {
+                let now = start + ms(at);
+                let before = motion.at(now);
+                motion.kick(-260.0, spring, now);
+                let after = motion.at(now);
+                assert!((after.0 - before.0).abs() < 0.001, "{before:?} {after:?}");
+                assert!(
+                    (after.1 - before.1 + 260.0).abs() < 0.01,
+                    "{before:?} {after:?}"
+                );
+            }
+            assert_eq!(motion.value(start + ms(9_000)), 100.0);
+        }
+    }
+
+    #[test]
+    fn a_kick_makes_a_resting_number_wobble() {
+        let start = Instant::now();
+        let mut motion = Motion::new(7.0);
+        motion.kick(-260.0, spring(430.0, 8.5), start);
+        assert!(motion.is_moving(start));
+        let values: Vec<f32> = (0..1700).map(|at| motion.value(start + ms(at))).collect();
+        let lowest = values.iter().copied().fold(f32::MAX, f32::min);
+        let highest = values.iter().copied().fold(f32::MIN, f32::max);
+        // first the way of the kick, then a smaller swing back
+        assert!((-3.0..-1.0).contains(&lowest), "{lowest}");
+        assert!((10.0..13.0).contains(&highest), "{highest}");
+        // ln(1.2 * 2000) / 4.25 = 1.83 s
+        assert!(motion.is_moving(start + ms(1800)));
+        assert!(!motion.is_moving(start + ms(1860)));
+        assert_eq!(motion.value(start + ms(1860)), 7.0);
+    }
+
+    #[test]
+    fn a_kick_does_nothing_without_a_spring_that_stops() {
+        let now = Instant::now();
+        let mut motion = Motion::new(7.0);
+        motion.kick(50.0, spring(100.0, 0.0), now);
+        assert_eq!(motion.value(now + ms(5)), 7.0);
+        assert!(!motion.is_moving(now));
     }
 }
