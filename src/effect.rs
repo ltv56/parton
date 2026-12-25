@@ -33,8 +33,11 @@ use windows_core::{Error, Interface, Result};
 use crate::surface::{LeakOnExit, check_dpi};
 
 mod shader;
+mod tiles;
 
 use shader::Shader;
+use tiles::MAX_SHAPES;
+pub use tiles::Shape;
 
 /// Draws an effect of the app, with see-through parts, for a window that moves or changes all the time.
 /// The CPU does all the work.
@@ -82,6 +85,15 @@ struct Canvas {
     size: (u32, u32),
 }
 
+/// What the effect shows in one frame.
+#[derive(Clone, Copy)]
+struct Scene<'a> {
+    size: (u32, u32),
+    dpi: f32,
+    params: &'a [[f32; 4]],
+    shapes: &'a [Shape],
+}
+
 /// One frame of an [`EffectSurface`] being drawn. It ends when the paint closure returns.
 pub struct EffectFrame<'a> {
     context: &'a ID2D1DeviceContext,
@@ -112,7 +124,8 @@ impl EffectSurface {
     /// Draws one frame and gives it to the window, at its top left corner.
     ///
     /// `size` is in pixels, and an empty one is refused. `params` are the numbers for the effect, at
-    /// most 4096 rows. `paint` then draws text and icons over the effect, in units of 1/96 inch. If it
+    /// most 4096 rows. `shapes` tell where it has something to show, at most 32, and the rest of the frame
+    /// stays transparent. `paint` then draws text and icons over the effect, in units of 1/96 inch. If it
     /// fails, its error is returned and the window keeps its last frame.
     ///
     /// When the devices are lost, the surface makes new ones and runs `paint` once more. Create
@@ -122,16 +135,24 @@ impl EffectSurface {
         &self,
         size: (u32, u32),
         params: &[[f32; 4]],
+        shapes: &[Shape],
         mut paint: impl FnMut(&EffectFrame) -> Result<R>,
     ) -> Result<R> {
-        if size.0 == 0 || size.1 == 0 || params.len() > MAX_PARAMS {
+        let empty = size.0 == 0 || size.1 == 0;
+        if empty || params.len() > MAX_PARAMS || !shapes_make_sense(shapes) {
             return Err(E_INVALIDARG.into());
         }
-        match self.draw_once(size, params, &mut paint) {
+        let scene = Scene {
+            size,
+            dpi: self.dpi.get(),
+            params,
+            shapes,
+        };
+        match self.draw_once(scene, &mut paint) {
             Err(e) if is_lost(&e) => {
                 // First: a window can't have the new devices while the old ones are there.
                 self.devices.take();
-                self.draw_once(size, params, &mut paint)
+                self.draw_once(scene, &mut paint)
             }
             drawn => drawn,
         }
@@ -139,8 +160,7 @@ impl EffectSurface {
 
     fn draw_once<R>(
         &self,
-        size: (u32, u32),
-        params: &[[f32; 4]],
+        scene: Scene,
         paint: &mut impl FnMut(&EffectFrame) -> Result<R>,
     ) -> Result<R> {
         // A clone, so `paint` may call back into this surface without a borrow panic.
@@ -153,7 +173,7 @@ impl EffectSurface {
                 devices
             }
         };
-        let (canvas, painted) = devices.paint(size, self.dpi.get(), params, paint)?;
+        let (canvas, painted) = devices.paint(scene, paint)?;
         // SAFETY: no input. A status such as "the window is covered" is no error.
         unsafe { canvas.chain.Present(0, DXGI_PRESENT(0)) }.ok()?;
         Ok(painted)
@@ -179,16 +199,17 @@ impl Devices {
                 Some(&mut context),
             )?;
             let direct3d: ID3D11Device = direct3d.expect("no error, so there is a device");
+            let context = context.expect("no error, so there is a context");
             let dxgi: IDXGIDevice = direct3d.cast()?;
             let compositor: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let target = compositor.CreateTargetForHwnd(hwnd, true)?;
             let visual = compositor.CreateVisual()?;
             target.SetRoot(&visual)?;
             Ok(Self {
-                shader: Shader::new(&direct3d, effect)?,
+                shader: Shader::new(&direct3d, &context, effect)?,
                 direct2d: D2D1CreateDevice(&dxgi, None)?,
                 direct3d,
-                context: context.expect("no error, so there is a context"),
+                context,
                 compositor,
                 visual,
                 _target: target,
@@ -200,20 +221,11 @@ impl Devices {
     /// Draws the frame, but does not show it yet.
     fn paint<R>(
         &self,
-        size: (u32, u32),
-        dpi: f32,
-        params: &[[f32; 4]],
+        scene: Scene,
         paint: &mut impl FnMut(&EffectFrame) -> Result<R>,
     ) -> Result<(Canvas, R)> {
-        let canvas = self.canvas(size)?;
-        self.shader.run(
-            &self.direct3d,
-            &self.context,
-            &canvas.view,
-            size,
-            dpi,
-            params,
-        )?;
+        let canvas = self.canvas(scene.size)?;
+        self.shader.run(&canvas.view, scene)?;
         // A new context for every frame, so nothing is left from the last one: no transform, no clip,
         // no frame that a panic left open.
         // SAFETY: the context and its target live until the frame ends.
@@ -222,7 +234,7 @@ impl Devices {
                 .direct2d
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             context.SetTarget(&canvas.next);
-            context.SetDpi(dpi, dpi);
+            context.SetDpi(scene.dpi, scene.dpi);
             // ClearType needs to know what is behind the text.
             context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             context.BeginDraw();
@@ -322,6 +334,14 @@ impl Devices {
     }
 }
 
+fn shapes_make_sense(shapes: &[Shape]) -> bool {
+    let finite = |shape: &Shape| {
+        let sides = [shape.left, shape.top, shape.right, shape.bottom];
+        sides.iter().all(|side| side.is_finite()) && shape.reach.is_finite() && shape.reach >= 0.0
+    };
+    shapes.len() <= MAX_SHAPES && shapes.iter().all(finite)
+}
+
 fn is_lost(error: &Error) -> bool {
     [
         D2DERR_RECREATE_TARGET,
@@ -361,13 +381,22 @@ mod tests {
     use windows::core::w;
     use windows_text::{TextFormat, TextLayout};
 
+    /// One shape that covers any frame.
+    const EVERYWHERE: [Shape; 1] = [Shape {
+        left: 0.0,
+        top: 0.0,
+        right: 10_000.0,
+        bottom: 10_000.0,
+        reach: 0.0,
+    }];
+
     fn compile(source: &str) -> Vec<u8> {
         parton_shader::compile(source, "test.hlsl").unwrap()
     }
 
     /// An effect that leaves the whole frame transparent.
     fn nothing() -> Vec<u8> {
-        compile("float4 effect(float2 p) { return 0; }")
+        compile("float4 effect(float2 p, uint shapes) { return 0; }")
     }
 
     /// A window that is never shown.
@@ -399,10 +428,17 @@ mod tests {
             &self,
             size: (u32, u32),
             params: &[[f32; 4]],
+            shapes: &[Shape],
             mut paint: impl FnMut(&EffectFrame) -> Result<()>,
         ) -> Result<Vec<u32>> {
             let devices = self.devices.borrow().clone().unwrap();
-            let (canvas, ()) = devices.paint(size, self.dpi.get(), params, &mut paint)?;
+            let scene = Scene {
+                size,
+                dpi: self.dpi.get(),
+                params,
+                shapes,
+            };
+            let (canvas, ()) = devices.paint(scene, &mut paint)?;
             Ok(devices.pixels(&canvas))
         }
     }
@@ -467,7 +503,7 @@ mod tests {
         let surface = EffectSurface::new(window.0.0, 96.0, &nothing()).unwrap();
         for _ in 0..3 {
             let pixels = surface
-                .picture((40, 30), &[], |frame| {
+                .picture((40, 30), &[], &EVERYWHERE, |frame| {
                     fill(frame, [10.0, 5.0, 20.0, 15.0], 1.0)?;
                     fill(frame, [20.0, 5.0, 30.0, 15.0], 0.5)
                 })
@@ -479,7 +515,7 @@ mod tests {
             assert_eq!(pixel(25, 10), 0x80808080);
             // the other picture of the chain is next
             surface
-                .draw((40, 30), &[], |frame| {
+                .draw((40, 30), &[], &EVERYWHERE, |frame| {
                     fill(frame, [0.0, 0.0, 40.0, 30.0], 1.0)
                 })
                 .unwrap();
@@ -490,7 +526,7 @@ mod tests {
     fn the_effect_knows_the_place_of_every_pixel() {
         // red and green count the pixels, blue and alpha tell the size of the frame
         let effect = compile(
-            "float4 effect(float2 p) {
+            "float4 effect(float2 p, uint shapes) {
                 float2 pixel = p / FramePixel - .5;
                 return float4(pixel / 255, FrameSize / FramePixel / 255);
             }",
@@ -499,7 +535,9 @@ mod tests {
         let surface = EffectSurface::new(window.0.0, 96.0, &effect).unwrap();
         for (dpi, (width, height)) in [(96.0, (40, 30)), (144.0, (50, 21)), (120.0, (50, 21))] {
             surface.set_dpi(dpi).unwrap();
-            let pixels = surface.picture((width, height), &[], |_| Ok(())).unwrap();
+            let pixels = surface
+                .picture((width, height), &[], &EVERYWHERE, |_| Ok(()))
+                .unwrap();
             let want = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
             let want: Vec<u32> = want
                 .map(|(x, y)| height << 24 | x << 16 | y << 8 | width)
@@ -508,17 +546,111 @@ mod tests {
         }
     }
 
+    /// Dots that melt together, each with its own reach, against the same dots that all reach
+    /// everywhere.
+    #[test]
+    fn leaving_out_far_shapes_does_not_change_the_picture() {
+        let effect = compile(
+            "cbuffer App : register(b1) { float4 Dot[5]; };
+            float4 effect(float2 p, uint shapes) {
+                float d = 1000;
+                EACH_SHAPE(i, shapes) {
+                    float one = distance(p, Dot[i].xy) - Dot[i].z;
+                    float h = max(6 - abs(d - one), 0) / 6;
+                    d = min(d, one) - h * h * 1.5;
+                }
+                return saturate(.5 - d / FramePixel) * float4(.2, .5, 1, 1);
+            }",
+        );
+        let window = Hidden::new();
+        let surface = EffectSurface::new(window.0.0, 96.0, &effect).unwrap();
+        for (dpi, step) in [(96.0, 0.0), (96.0, 3.3), (120.0, 7.9), (192.0, 5.1)] {
+            surface.set_dpi(dpi).unwrap();
+            let dots = [
+                (20.0, 20.0),
+                (44.0, 22.0),
+                (70.0, 40.0),
+                (71.0, 71.0),
+                (-3.0, 60.0),
+            ];
+            let dots = dots.map(|(x, y)| [x + step, y, 9.0 + step / 2.0, 0.0]);
+            let shapes = dots.map(|[x, y, radius, _]| Shape {
+                left: x,
+                top: y,
+                right: x,
+                bottom: y,
+                reach: radius + 6.0,
+            });
+            let size = ((90.0 * dpi / 96.0) as u32, (80.0 * dpi / 96.0) as u32);
+            let tiled = surface.picture(size, &dots, &shapes, |_| Ok(())).unwrap();
+            let all = [EVERYWHERE[0]; 5];
+            let whole = surface.picture(size, &dots, &all, |_| Ok(())).unwrap();
+            assert!(whole.contains(&0) && whole.contains(&0xFF3380FF), "{dpi}");
+            assert!(tiled == whole, "{dpi} {step}");
+        }
+    }
+
+    #[test]
+    fn without_shapes_there_is_no_effect() {
+        let window = Hidden::new();
+        let white = compile("float4 effect(float2 p, uint shapes) { return 1; }");
+        let surface = EffectSurface::new(window.0.0, 96.0, &white).unwrap();
+        for (shapes, want) in [
+            (&EVERYWHERE[..], u32::MAX),
+            (&[], 0),
+            (&EVERYWHERE, u32::MAX),
+        ] {
+            let pixels = surface.picture((20, 20), &[], shapes, |_| Ok(())).unwrap();
+            assert_eq!(pixels, [want; 400]);
+        }
+    }
+
+    #[test]
+    fn shapes_that_make_no_sense_are_refused() {
+        let window = Hidden::new();
+        let surface = EffectSurface::new(window.0.0, 96.0, &nothing()).unwrap();
+        let draw = |shapes: &[Shape]| surface.draw((40, 30), &[], shapes, |_| Ok(()));
+        assert_eq!(draw(&[EVERYWHERE[0]; 32]), Ok(()));
+        let shape = EVERYWHERE[0];
+        for shapes in [
+            &[shape; 33][..],
+            &[Shape {
+                left: f32::NAN,
+                ..shape
+            }],
+            &[
+                shape,
+                Shape {
+                    bottom: f32::INFINITY,
+                    ..shape
+                },
+            ],
+            &[Shape {
+                reach: f32::NAN,
+                ..shape
+            }],
+            &[Shape {
+                reach: -1.0,
+                ..shape
+            }],
+        ] {
+            assert_eq!(draw(shapes).unwrap_err().code(), E_INVALIDARG);
+        }
+    }
+
     #[test]
     fn the_effect_works_in_units_of_the_layout() {
         let effect = compile(
-            "float4 effect(float2 p) { return float4(p, FrameSize.x, FramePixel * 100) / 255; }",
+            "float4 effect(float2 p, uint shapes) { return float4(p, FrameSize.x, FramePixel * 100) / 255; }",
         );
         let window = Hidden::new();
         let surface = EffectSurface::new(window.0.0, 96.0, &effect).unwrap();
         // the middle of the pixel at 30, 12 and the width of 60 pixels, at 100% and 200%
         for (dpi, want) in [(96.0, 0x641F0D3C), (192.0, 0x320F061E)] {
             surface.set_dpi(dpi).unwrap();
-            let pixels = surface.picture((60, 20), &[], |_| Ok(())).unwrap();
+            let pixels = surface
+                .picture((60, 20), &[], &EVERYWHERE, |_| Ok(()))
+                .unwrap();
             let seen = pixels[12 * 60 + 30];
             let near = seen.to_be_bytes().into_iter().zip(u32::to_be_bytes(want));
             let near = near.map(|(a, b)| a.abs_diff(b)).max().unwrap() <= 1;
@@ -532,7 +664,7 @@ mod tests {
         let surface = EffectSurface::new(window.0.0, 96.0, &nothing()).unwrap();
         for size in [10, 50, 20, 21, 300] {
             for keep in [true, false] {
-                let failed = surface.draw((size + u32::from(keep), 5), &[], |frame| {
+                let failed = surface.draw((size + u32::from(keep), 5), &[], &EVERYWHERE, |frame| {
                     fill(frame, [0.0, 0.0, 9.0, 9.0], 1.0)?;
                     Err::<(), _>(E_FAIL.into())
                 });
@@ -545,7 +677,7 @@ mod tests {
     fn the_params_can_change_between_frames() {
         let effect = compile(
             "cbuffer App : register(b1) { float4 Row[3]; };
-            float4 effect(float2 p) { return Row[p.x]; }",
+            float4 effect(float2 p, uint shapes) { return Row[p.x]; }",
         );
         let window = Hidden::new();
         let surface = EffectSurface::new(window.0.0, 96.0, &effect).unwrap();
@@ -563,25 +695,33 @@ mod tests {
             (&[], [0, 0, 0]),
             (&[a, a, a, a], [red, red, red]),
         ] {
-            let pixels = surface.picture((3, 1), params, |_| Ok(())).unwrap();
+            let pixels = surface
+                .picture((3, 1), params, &EVERYWHERE, |_| Ok(()))
+                .unwrap();
             assert_eq!(pixels, want);
-            assert_eq!(surface.draw((3, 1), params, |_| Ok(())), Ok(()));
+            assert_eq!(
+                surface.draw((3, 1), params, &EVERYWHERE, |_| Ok(())),
+                Ok(())
+            );
         }
-        assert_eq!(surface.draw((3, 1), &vec![a; 4096], |_| Ok(())), Ok(()));
-        let refused = surface.draw((3, 1), &vec![a; 4097], |_| Ok(()));
+        assert_eq!(
+            surface.draw((3, 1), &vec![a; 4096], &EVERYWHERE, |_| Ok(())),
+            Ok(())
+        );
+        let refused = surface.draw((3, 1), &vec![a; 4097], &EVERYWHERE, |_| Ok(()));
         assert_eq!(refused.unwrap_err().code(), E_INVALIDARG);
     }
 
     #[test]
     fn painting_goes_over_the_effect() {
         let window = Hidden::new();
-        let red = compile("float4 effect(float2 p) { return float4(1, 0, 0, 1); }");
+        let red = compile("float4 effect(float2 p, uint shapes) { return float4(1, 0, 0, 1); }");
         let surface = EffectSurface::new(window.0.0, 96.0, &red).unwrap();
         for _ in 0..3 {
             let half = |frame: &EffectFrame| fill(frame, [0.0, 0.0, 1.0, 1.0], 0.5);
-            let pixels = surface.picture((2, 1), &[], half).unwrap();
+            let pixels = surface.picture((2, 1), &[], &EVERYWHERE, half).unwrap();
             assert_eq!(pixels, [0xFFFF8080, 0xFFFF0000]);
-            surface.draw((2, 1), &[], half).unwrap();
+            surface.draw((2, 1), &[], &EVERYWHERE, half).unwrap();
         }
     }
 
@@ -605,7 +745,7 @@ mod tests {
         let format = TextFormat::new("Segoe UI", 20.0);
         let layout = TextLayout::new("William", &format, 200.0, 40.0);
         let pixels = surface
-            .picture((200, 40), &[], |frame| {
+            .picture((200, 40), &[], &EVERYWHERE, |frame| {
                 let context: &ID2D1DeviceContext = frame.as_interface();
                 unsafe {
                     context.DrawTextLayout(
@@ -638,12 +778,16 @@ mod tests {
         ] {
             surface.set_dpi(dpi).unwrap();
             let square = |frame: &EffectFrame| fill(frame, [0.0, 0.0, 16.0, 16.0], 1.0);
-            let pixels = surface.picture((size, size), &[], square).unwrap();
+            let pixels = surface
+                .picture((size, size), &[], &EVERYWHERE, square)
+                .unwrap();
             assert_eq!(pixels.len(), (size * size) as usize);
             let edge = (16.0 * dpi / 96.0) as usize;
             let row = &pixels[..size as usize];
             assert_eq!((row[edge - 1], row[edge]), (0xFFFFFFFF, 0), "{dpi} {size}");
-            surface.draw((size, size), &[], square).unwrap();
+            surface
+                .draw((size, size), &[], &EVERYWHERE, square)
+                .unwrap();
         }
     }
 
@@ -658,17 +802,17 @@ mod tests {
             context.PushAxisAlignedClip(&D2D_RECT_F::default(), D2D1_ANTIALIAS_MODE_ALIASED);
             fill(frame, [0.0, 0.0, 40.0, 30.0], 1.0)
         };
-        let failed = surface.draw((40, 30), &[], |frame| {
+        let failed = surface.draw((40, 30), &[], &EVERYWHERE, |frame| {
             clip(frame)?;
             Err::<(), _>(E_FAIL.into())
         });
         assert_eq!(failed.unwrap_err().code(), E_FAIL);
         assert!(
-            surface.draw((40, 30), &[], clip).is_err(),
+            surface.draw((40, 30), &[], &EVERYWHERE, clip).is_err(),
             "a clip is left open"
         );
         let panicked = catch_unwind(AssertUnwindSafe(|| {
-            surface.draw((40, 30), &[], |frame| -> Result<()> {
+            surface.draw((40, 30), &[], &EVERYWHERE, |frame| -> Result<()> {
                 clip(frame)?;
                 resume_unwind(Box::new("on purpose"))
             })
@@ -676,7 +820,7 @@ mod tests {
         assert!(panicked.is_err());
 
         let square = |frame: &EffectFrame| fill(frame, [0.0, 0.0, 10.5, 10.0], 1.0);
-        let pixels = surface.picture((40, 30), &[], square).unwrap();
+        let pixels = surface.picture((40, 30), &[], &EVERYWHERE, square).unwrap();
         assert_eq!(
             pixels[..12],
             [vec![0xFFFFFFFF; 10], vec![0x80808080, 0]].concat()
@@ -692,7 +836,7 @@ mod tests {
             // kept alive, so new ones can't get the same address
             let mut devices = Vec::new();
             let mut draw = |lose: bool| {
-                surface.draw((40, 30), &[], |frame| {
+                surface.draw((40, 30), &[], &EVERYWHERE, |frame| {
                     let context: &ID2D1DeviceContext = frame.as_interface();
                     devices.push(unsafe { context.GetDevice()? });
                     if lose && devices.len() == 1 {
@@ -707,7 +851,7 @@ mod tests {
             assert_eq!(devices[1], devices[2]);
             // the new devices draw with the DPI of the old ones
             let square = |frame: &EffectFrame| fill(frame, [0.0, 0.0, 10.0, 10.0], 1.0);
-            let pixels = surface.picture((40, 30), &[], square).unwrap();
+            let pixels = surface.picture((40, 30), &[], &EVERYWHERE, square).unwrap();
             assert_eq!((pixels[14], pixels[15]), (0xFFFFFFFF, 0));
         }
     }
@@ -718,12 +862,12 @@ mod tests {
         let surface = EffectSurface::new(window.0.0, 96.0, &nothing()).unwrap();
         for (error, times) in [(DXGI_ERROR_DEVICE_RESET, 2), (E_FAIL, 1)] {
             let mut runs = 0;
-            let failed = surface.draw((40, 30), &[], |_| {
+            let failed = surface.draw((40, 30), &[], &EVERYWHERE, |_| {
                 runs += 1;
                 Err::<(), _>(error.into())
             });
             assert_eq!((failed.unwrap_err().code(), runs), (error, times));
-            assert_eq!(surface.draw((40, 30), &[], |_| Ok(())), Ok(()));
+            assert_eq!(surface.draw((40, 30), &[], &EVERYWHERE, |_| Ok(())), Ok(()));
         }
     }
 
@@ -731,14 +875,14 @@ mod tests {
     fn painting_can_use_the_surface() {
         let window = Hidden::new();
         let surface = EffectSurface::new(window.0.0, 96.0, &nothing()).unwrap();
-        let drawn = surface.draw((40, 30), &[], |_| {
+        let drawn = surface.draw((40, 30), &[], &EVERYWHERE, |_| {
             surface.set_dpi(120.0)?;
             // may fail, but must not panic
-            let _ = surface.draw((20, 20), &[], |_| Ok(()));
+            let _ = surface.draw((20, 20), &[], &EVERYWHERE, |_| Ok(()));
             Ok(7)
         });
         assert!(drawn.is_err() || drawn == Ok(7));
-        assert_eq!(surface.draw((40, 30), &[], |_| Ok(1)), Ok(1));
+        assert_eq!(surface.draw((40, 30), &[], &EVERYWHERE, |_| Ok(1)), Ok(1));
     }
 
     #[test]
@@ -756,8 +900,11 @@ mod tests {
         let surface = EffectSurface::new(window.0.0, 96.0, &nothing()).unwrap();
         assert!(surface.set_dpi(0.0).is_err());
         for size in [(0, 10), (10, 0), (u32::MAX, 10)] {
-            assert!(surface.draw(size, &[], |_| Ok(())).is_err(), "{size:?}");
+            assert!(
+                surface.draw(size, &[], &EVERYWHERE, |_| Ok(())).is_err(),
+                "{size:?}"
+            );
         }
-        assert_eq!(surface.draw((10, 10), &[], |_| Ok(())), Ok(()));
+        assert_eq!(surface.draw((10, 10), &[], &EVERYWHERE, |_| Ok(())), Ok(()));
     }
 }

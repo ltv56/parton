@@ -3,16 +3,24 @@
 //! An effect is a file in HLSL with this function:
 //!
 //! ```hlsl
-//! float4 effect(float2 p) { ... }
+//! float4 effect(float2 p, uint shapes) { ... }
 //! ```
 //!
 //! `p` is the middle of a pixel in units of 1/96 inch, from the top left corner of the frame. The
 //! result is red, green, blue and alpha from 0 to 1, with the colours already multiplied by alpha.
+//! `shapes` are the shapes that can be seen there, as the app told `EffectSurface::draw`. Go through
+//! them with a loop, and leave out all others:
+//!
+//! ```hlsl
+//! float nearest = 1000;
+//! EACH_SHAPE(i, shapes) { nearest = min(nearest, distance(p, Middle[i].xy) - Radius); }
+//! ```
+//!
 //! Two values are there to use: `float2 FrameSize`, and `float FramePixel`, the side of one pixel, for
 //! soft edges. The numbers that the app gives for every frame are in the constant buffer `b1`:
 //!
 //! ```hlsl
-//! cbuffer App : register(b1) { float4 Colour; float2 Middle; float Radius; };
+//! cbuffer App : register(b1) { float4 Colour; float Radius; float4 Middle[12]; };
 //! ```
 
 #![warn(clippy::undocumented_unsafe_blocks)]
@@ -61,7 +69,9 @@ pub fn compile(source: &str, name: &str) -> Result<Vec<u8>, String> {
 fn programs(source: &str, name: &str) -> Result<(Vec<u8>, String), String> {
     // forward slashes: the compiler reads a backslash as an escape
     let name = name.replace('\\', "/").replace('"', "");
-    let whole = format!("{BEFORE}#line 1 \"{name}\"\n{source}\n#line 1 \"parton\"\n{AFTER}");
+    let whole = format!(
+        "#define PARTON_TILE 16\n{BEFORE}#line 1 \"{name}\"\n{source}\n#line 1 \"parton\"\n{AFTER}"
+    );
     // Parton checks these, and refuses an effect made for another version.
     let mut effect = b"PARTON\x00\x01".to_vec();
     let mut warnings = String::new();
@@ -69,7 +79,8 @@ fn programs(source: &str, name: &str) -> Result<(Vec<u8>, String), String> {
         let (program, messages) = compiler::run(&whole, function, profile)?;
         effect.extend((program.len() as u32).to_le_bytes());
         effect.extend(program);
-        warnings += &messages;
+        // every program holds the whole file, so they all say the same
+        warnings = messages;
     }
     Ok((effect, warnings))
 }
@@ -81,7 +92,7 @@ mod tests {
     #[test]
     fn an_effect_compiles() {
         let source = "cbuffer App : register(b1) { float4 Colour; };
-            float4 effect(float2 p) { return Colour * saturate(p.x / FrameSize.x / FramePixel); }";
+            float4 effect(float2 p, uint shapes) { return Colour * saturate(p.x / FrameSize.x / FramePixel); }";
         let effect = compile(source, "test.hlsl").unwrap();
         assert!(effect.starts_with(b"PARTON\x00\x01"));
         assert_eq!(
@@ -91,8 +102,21 @@ mod tests {
     }
 
     #[test]
+    fn a_function_can_go_through_the_shapes_twice() {
+        let source = "float4 effect(float2 p, uint shapes) {
+                float sum = 0;
+                EACH_SHAPE(i, shapes) { sum += i; }
+                EACH_SHAPE(i, shapes) sum *= i;
+                EACH_SHAPE(a, shapes) { EACH_SHAPE(b, shapes) { sum += a * b; } }
+                return sum;
+            }";
+        let (_, warnings) = programs(source, "test.hlsl").unwrap();
+        assert_eq!(warnings, "");
+    }
+
+    #[test]
     fn errors_tell_the_file_and_the_line() {
-        let source = "// one\nfloat4 effect(float2 p) { return nothing; }";
+        let source = "// one\nfloat4 effect(float2 p, uint shapes) { return nothing; }";
         let error = compile(source, "src\\glow.hlsl").unwrap_err();
         assert!(error.contains("glow.hlsl(2,"), "{error}");
         assert!(error.contains("nothing"), "{error}");
@@ -102,7 +126,7 @@ mod tests {
 
     #[test]
     fn warnings_do_not_stop_the_effect() {
-        let source = "float4 effect(float2 p) { return pow(p.x - 9, 2.5); }";
+        let source = "float4 effect(float2 p, uint shapes) { return pow(p.x - 9, 2.5); }";
         let (effect, warnings) = programs(source, "test.hlsl").unwrap();
         assert!(!effect.is_empty());
         assert!(warnings.contains("test.hlsl(1,"), "{warnings}");

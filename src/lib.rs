@@ -12,7 +12,7 @@ mod same_pixels;
 mod surface;
 mod system;
 
-pub use effect::{EffectFrame, EffectSurface};
+pub use effect::{EffectFrame, EffectSurface, Shape};
 pub use layered::LayeredSurface;
 pub use motion::Motion;
 pub use surface::{Frame, Surface};
