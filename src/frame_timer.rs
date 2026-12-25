@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::DirectComposition::{
@@ -6,7 +7,7 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SetWaitableTimer,
-    TIMER_ALL_ACCESS,
+    TIMER_ALL_ACCESS, WaitForSingleObject,
 };
 use windows_core::Result;
 
@@ -62,7 +63,10 @@ pub struct FrameTimer {
 impl FrameTimer {
     pub fn new() -> Result<Self> {
         // SAFETY: no pointers.
-        let compositor = unsafe { DCompositionCreateDevice(None)? };
+        Self::with(unsafe { DCompositionCreateDevice(None)? })
+    }
+
+    pub(crate) fn with(compositor: IDCompositionDevice) -> Result<Self> {
         // SAFETY: no pointers. A timer in milliseconds would miss frames.
         let timer = unsafe {
             CreateWaitableTimerExW(
@@ -82,10 +86,30 @@ impl FrameTimer {
     /// fast mouse sends enough messages to move it back forever. The handle belongs to the timer.
     pub fn next_frame(&self) -> Result<*mut c_void> {
         // A negative time counts from now, in units of 100 ns.
-        let due = -self.until_next_frame();
-        // SAFETY: `due` outlives the call, and the timer is open.
-        unsafe { SetWaitableTimer(self.timer, &due, 0, None, None, false)? };
+        self.set(-self.until_next_frame())?;
         Ok(self.timer.0)
+    }
+
+    /// When `next_frame` would be.
+    pub(crate) fn next_time(&self) -> Instant {
+        Instant::now() + Duration::from_nanos(self.until_next_frame().unsigned_abs() * 100)
+    }
+
+    /// Returns at once when it is later than `time`.
+    pub(crate) fn wait_until(&self, time: Instant) -> Result<()> {
+        let left = time.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            self.set(-(left.as_nanos().div_ceil(100) as i64))?;
+            // The longest frame takes a tenth of a second.
+            // SAFETY: the timer is open.
+            unsafe { WaitForSingleObject(self.timer, 200) };
+        }
+        Ok(())
+    }
+
+    fn set(&self, due: i64) -> Result<()> {
+        // SAFETY: `due` outlives the call, and the timer is open.
+        unsafe { SetWaitableTimer(self.timer, &due, 0, None, None, false) }
     }
 
     /// In units of 100 ns.
@@ -135,11 +159,9 @@ fn until_next(frames: &DCOMPOSITION_FRAME_STATISTICS) -> i64 {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::time::Instant;
     use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL;
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    use windows::Win32::System::Threading::WaitForSingleObject;
     use windows::core::{s, w};
 
     /// 100 frames per second, on a clock of 1 MHz.
