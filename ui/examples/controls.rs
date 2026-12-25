@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
-use parton_ui::{Accessibility, Button, Group, Theme, Ui};
+use parton_ui::{Accessibility, Button, Group, Label, Theme, Ui};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -42,6 +42,7 @@ const ASKED: u32 = WM_APP;
 enum Id {
     Save,
     Close,
+    Swap,
 }
 
 struct App {
@@ -49,6 +50,8 @@ struct App {
     ui: Ui<Id>,
     accessibility: Accessibility,
     saved: u32,
+    /// The user wants light instead of dark, or dark instead of light.
+    swapped: bool,
 }
 
 thread_local! {
@@ -63,6 +66,7 @@ impl App {
             ui: Ui::new(theme()),
             accessibility: Accessibility::new(hwnd.0, ASKED),
             saved: 0,
+            swapped: false,
         };
         app.show();
         Ok(app)
@@ -74,12 +78,22 @@ impl App {
             0 => "Close".into(),
             count => format!("Close ({count} saved)"),
         };
-        let buttons = Group::column()
+        let look = Group::column()
+            .gap(2.0)
+            .fill()
+            .with(Label::new("Look"))
+            .with(Label::new("Light or dark, as you chose it in the settings of Windows").quiet());
+        let look = Group::row()
+            .gap(24.0)
+            .with(look)
+            .with(Button::new(Id::Swap, "Swap"));
+        let content = Group::column()
             .padding(24.0)
             .gap(12.0)
             .with(Button::new(Id::Save, "Save changes").main())
-            .with(Button::new(Id::Close, close));
-        self.ui.show(buttons, Instant::now());
+            .with(Button::new(Id::Close, close))
+            .with(look);
+        self.ui.show(content, Instant::now());
     }
 
     fn paint(&mut self, hwnd: HWND, hdc: HDC) -> Result<()> {
@@ -117,7 +131,12 @@ fn theme() -> Theme {
 /// Also at the start: Windows draws the title bar light until it hears otherwise.
 fn follow_theme(hwnd: HWND) {
     let dark = with_app(|app| {
-        app.ui.set_theme(theme(), Instant::now());
+        let theme = match (theme(), app.swapped) {
+            (theme, true) if theme.is_dark() => Theme::light(),
+            (_, true) => Theme::dark(),
+            (theme, false) => theme,
+        };
+        app.ui.set_theme(theme, Instant::now());
         app.ui.theme().is_dark()
     });
     if let Some(dark) = dark {
@@ -151,6 +170,10 @@ fn clicked(hwnd: HWND, id: Id) {
                 app.saved += 1;
                 app.show();
             });
+        }
+        Id::Swap => {
+            with_app(|app| app.swapped = !app.swapped);
+            follow_theme(hwnd);
         }
         Id::Close => {
             let _ = unsafe { DestroyWindow(hwnd) };

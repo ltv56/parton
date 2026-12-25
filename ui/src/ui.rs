@@ -9,15 +9,17 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
-use windows_text::{FontWeight, TextFormat, TextLayout, WordWrapping};
+use windows_text::{FontWeight, TextFormat, TextLayout, Trimming, WordWrapping};
 
 use crate::accessibility::{CLICK, FOCUS};
-use crate::layout::Layout;
-use crate::{Area, Button, Item, Theme};
+use crate::layout::{Control, Layout};
+use crate::{Area, Button, Item, Label, Theme};
 
 const SIDE: f32 = 15.0;
-/// Wider than any screen, so the text of a button stays on one line.
+/// Wider than any screen, so a text stays on one line.
 const ONE_LINE: f32 = 100_000.0;
+/// A word that is longer may be cut in two, so it does not push the next control out of the window.
+const LONG_WORD: f32 = 120.0;
 const HOVER: Duration = Duration::from_millis(150);
 /// How much smaller a button gets while it is held down.
 const SQUEEZE: f32 = 0.06;
@@ -57,14 +59,14 @@ pub struct Ui<Id> {
     needs_frame: Cell<bool>,
     /// Goes up when there is something new to tell a screen reader.
     version: u64,
-    /// The number for the next button that was not there before.
+    /// The number for the next control that was not there before.
     next: usize,
 }
 
-/// A button with its place.
+/// A control with its place.
 struct Shown<Id> {
-    button: Button<Id>,
-    /// Stands for the `id` outside of the app, and is not used again.
+    control: Control<Id>,
+    /// Stands for it outside of the app, and is not used again.
     number: usize,
     text: TextLayout,
     area: Area,
@@ -110,7 +112,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             return;
         }
         for shown in &mut self.shown {
-            shown.text = lay_out(&shown.button, &theme);
+            shown.text = lay_out(&shown.control, &theme);
         }
         self.theme = theme;
         if let Some(layout) = &mut self.layout {
@@ -130,8 +132,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     /// Where a control is. None when it is not shown.
     pub fn area(&self, id: &Id) -> Option<Area> {
-        let shown = self.shown.iter().find(|shown| shown.button.id == *id);
-        shown.map(|shown| shown.area)
+        self.find(id).map(|shown| shown.area)
     }
 
     /// Finds the place for everything, and draws it there.
@@ -139,12 +140,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let Some(layout) = &mut self.layout else {
             return;
         };
-        let (shown, height) = (&self.shown, self.theme.button_height);
-        // Whole numbers, so the left edge of the next one is sharp too.
-        let measure = |at: usize| (shown[at].text.metrics().width.ceil() + 2.0 * SIDE, height);
-        let places = layout.places(self.size, measure);
+        let (shown, theme) = (&mut self.shown, &self.theme);
+        let places = layout.places(self.size, |at, room| shown[at].measure(room, theme));
         for (shown, area) in self.shown.iter_mut().zip(places) {
             shown.area = area;
+            // It may have been asked about another width last.
+            if let Control::Label(_) = shown.control {
+                shown.text.set_max_size(area.right - area.left, ONE_LINE);
+            }
         }
         self.changed();
         self.follow_mouse(now);
@@ -155,16 +158,21 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// A button with an `id` that was there before goes on with what it was doing.
     pub fn show(&mut self, content: impl Into<Item<Id>>, now: Instant) {
         let before = std::mem::take(&mut self.shown);
-        let (layout, buttons) = Layout::new(content.into());
-        let shown = buttons.into_iter().map(|button| {
-            let old = before.iter().find(|old| old.button.id == button.id);
+        let (layout, controls) = Layout::new(content.into());
+        let mut labels = before.iter().filter(|old| old.id().is_none());
+        let shown = controls.into_iter().map(|control| {
+            let old = match &control {
+                Control::Button(button) => before.iter().find(|old| old.id() == Some(&button.id)),
+                // They have no name, so the first one stays the first one.
+                Control::Label(_) => labels.next(),
+            };
             let (number, look) = old.map_or((self.next, Look::new()), |old| (old.number, old.look));
             if old.is_none() {
                 self.next += 1;
             }
             Shown {
-                text: lay_out(&button, &self.theme),
-                button,
+                text: lay_out(&control, &self.theme),
+                control,
                 number,
                 area: Area::default(),
                 look,
@@ -188,7 +196,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// the mouse button comes up outside the window.
     pub fn mouse_down(&mut self, at: (f32, f32), now: Instant) -> bool {
         self.mouse = Some(at);
-        self.held = self.under_mouse().map(|shown| shown.button.id.clone());
+        self.held = self.under_mouse().cloned();
         if self.held.is_some() {
             self.set_focus(self.held.clone(), false);
         }
@@ -200,7 +208,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn mouse_up(&mut self, at: (f32, f32), now: Instant) -> Option<Id> {
         self.mouse = Some(at);
         let held = self.held.take();
-        let over = self.under_mouse().map(|shown| &shown.button.id);
+        let over = self.under_mouse();
         let clicked = held.filter(|held| over == Some(held));
         self.follow_mouse(now);
         clicked
@@ -216,19 +224,21 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// For the Tab key, `back` when Shift is down. Goes to the next button, in the order of
     /// [`show`](Self::show), and from the last one to the first.
     pub fn focus_next(&mut self, back: bool) {
-        let count = self.shown.len();
+        let ids: Vec<_> = self.shown.iter().filter_map(Shown::id).collect();
+        let count = ids.len();
         if count == 0 {
             return;
         }
         let focus = self.focus.as_ref();
-        let at = focus.and_then(|id| self.shown.iter().position(|shown| shown.button.id == *id));
+        let at = focus.and_then(|focus| ids.iter().position(|id| *id == focus));
         let next = match (at, back) {
             (Some(at), false) => (at + 1) % count,
             (Some(at), true) => (at + count - 1) % count,
             (None, false) => 0,
             (None, true) => count - 1,
         };
-        self.set_focus(Some(self.shown[next].button.id.clone()), true);
+        let next = ids[next].clone();
+        self.set_focus(Some(next), true);
     }
 
     /// For the Enter and the Space key. Returns the button that has the focus. One that is held with the
@@ -237,7 +247,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let id = self.focus.clone().filter(|_| self.held.is_none())?;
         self.set_focus(Some(id.clone()), true);
         if animations_enabled()
-            && let Some(shown) = self.shown.iter_mut().find(|shown| shown.button.id == id)
+            && let Some(shown) = self.shown.iter_mut().find(|shown| shown.id() == Some(&id))
         {
             shown.look.press.kick(TAP, PRESS, now);
         }
@@ -250,7 +260,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn asked(&mut self, wparam: usize, lparam: isize, now: Instant) -> Option<Id> {
         // Any program can send the message, so there may be no such button.
         let shown = self.shown.iter().find(|shown| shown.number == wparam)?;
-        let id = shown.button.id.clone();
+        let id = shown.id()?.clone();
         match lparam {
             CLICK => {
                 self.set_focus(Some(id), true);
@@ -268,18 +278,18 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.version
     }
 
-    /// The number, the text and the place of each button.
-    pub(crate) fn outline(&self) -> impl Iterator<Item = (usize, &str, Area)> {
+    /// The number and the place of each control.
+    pub(crate) fn outline(&self) -> impl Iterator<Item = (usize, &Control<Id>, Area)> {
         let shown = self.shown.iter();
-        shown.map(|shown| (shown.number, shown.button.text.as_str(), shown.area))
+        shown.map(|shown| (shown.number, &shown.control, shown.area))
     }
 
     pub(crate) fn focused(&self) -> Option<usize> {
-        let mut shown = self.shown.iter();
-        let id = self.focus.as_ref()?;
-        shown
-            .find(|shown| shown.button.id == *id)
-            .map(|shown| shown.number)
+        self.find(self.focus.as_ref()?).map(|shown| shown.number)
+    }
+
+    fn find(&self, id: &Id) -> Option<&Shown<Id>> {
+        self.shown.iter().find(|shown| shown.id() == Some(id))
     }
 
     fn changed(&mut self) {
@@ -288,7 +298,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     fn has(&self, id: &Id) -> bool {
-        self.shown.iter().any(|shown| shown.button.id == *id)
+        self.find(id).is_some()
     }
 
     fn set_focus(&mut self, focus: Option<Id>, shown: bool) {
@@ -308,16 +318,20 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.needs_frame.get()
     }
 
-    fn under_mouse(&self) -> Option<&Shown<Id>> {
+    fn under_mouse(&self) -> Option<&Id> {
         let mouse = self.mouse?;
-        self.shown.iter().find(|shown| shown.area.contains(mouse))
+        let mut over = self.shown.iter().filter(|shown| shown.area.contains(mouse));
+        over.find_map(Shown::id)
     }
 
     /// Sends every button to where it should be, now that something about the mouse changed.
     fn follow_mouse(&mut self, now: Instant) {
-        let over = self.under_mouse().map(|shown| shown.button.id.clone());
+        let over = self.under_mouse().cloned();
         for shown in &mut self.shown {
-            let id = Some(&shown.button.id);
+            let id = shown.id();
+            if id.is_none() {
+                continue;
+            }
             let held = self.held.as_ref() == id;
             // While one is held, the others do not light up.
             let hovered = over.as_ref() == id && (held || self.held.is_none());
@@ -332,8 +346,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn draw(&self, frame: &Frame, now: Instant) -> Result<()> {
         let target: &ID2D1DCRenderTarget = frame.as_interface();
         for shown in &self.shown {
-            let focused = self.focus_shown && self.focus.as_ref() == Some(&shown.button.id);
-            shown.draw(target, &self.theme, focused, now)?;
+            match &shown.control {
+                Control::Button(button) => {
+                    let focused = self.focus_shown && self.focus.as_ref() == Some(&button.id);
+                    shown.draw_button(button, target, &self.theme, focused, now)?;
+                }
+                Control::Label(label) => shown.draw_label(label, target, &self.theme)?,
+            }
         }
         let moving = self.shown.iter().any(|shown| shown.look.is_moving(now));
         self.needs_frame.set(moving);
@@ -379,8 +398,63 @@ impl Look {
 }
 
 impl<Id> Shown<Id> {
-    fn draw(
+    fn id(&self) -> Option<&Id> {
+        match &self.control {
+            Control::Button(button) => Some(&button.id),
+            Control::Label(_) => None,
+        }
+    }
+
+    /// How large it wants to be when it can be as wide as `room`. The width is a whole number, so the left
+    /// edge of the next one is sharp too.
+    fn measure(&mut self, room: f32, theme: &Theme) -> (f32, f32) {
+        let label = match &self.control {
+            Control::Button(_) => {
+                let width = self.text.metrics().width.ceil() + 2.0 * SIDE;
+                return (width, theme.button_height);
+            }
+            Control::Label(label) => label,
+        };
+        let least = if label.one_line {
+            0.0
+        } else {
+            // SAFETY: it only asks.
+            let word = unsafe {
+                self.text
+                    .as_interface::<IDWriteTextLayout>()
+                    .DetermineMinWidth()
+            };
+            word.expect("DirectWrite measures a text").min(LONG_WORD)
+        };
+        self.text
+            .set_max_size(room.clamp(least, ONE_LINE), ONE_LINE);
+        let size = self.text.metrics();
+        (size.width.max(least).ceil(), size.height.ceil())
+    }
+
+    fn draw_label(&self, label: &Label, target: &ID2D1DCRenderTarget, theme: &Theme) -> Result<()> {
+        let ink = if label.quiet {
+            theme.quiet
+        } else {
+            theme.on_window
+        };
+        let from = Vector2::new(self.area.left, self.area.top);
+        // SAFETY: the colour and the text outlive the calls, and the frame is open.
+        unsafe {
+            let brush = target.CreateSolidColorBrush(&ink.d2d(), None)?;
+            target.DrawTextLayout(
+                from,
+                self.text.as_interface::<IDWriteTextLayout>(),
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+        }
+        Ok(())
+    }
+
+    fn draw_button(
         &self,
+        button: &Button<Id>,
         target: &ID2D1DCRenderTarget,
         theme: &Theme,
         focused: bool,
@@ -388,12 +462,12 @@ impl<Id> Shown<Id> {
     ) -> Result<()> {
         let text = &self.text;
         let area = sharp(self.area, target);
-        let (fill, ink) = if self.button.main {
+        let (fill, ink) = if button.main {
             (theme.accent, theme.on_accent)
         } else {
             (theme.fill, theme.on_fill)
         };
-        let (fill_hover, ink_hover) = if self.button.main {
+        let (fill_hover, ink_hover) = if button.main {
             (theme.accent_hover, theme.on_accent_hover)
         } else {
             (theme.fill_hover, theme.on_fill_hover)
@@ -441,12 +515,30 @@ impl<Id> Shown<Id> {
     }
 }
 
-fn lay_out<Id>(button: &Button<Id>, theme: &Theme) -> TextLayout {
-    let weight = FontWeight(if button.main { 600 } else { 500 });
-    let format = TextFormat::new(&theme.font, theme.font_size)
-        .with_weight(weight)
-        .with_word_wrapping(WordWrapping::NoWrap);
-    TextLayout::new(&button.text, &format, ONE_LINE, ONE_LINE)
+fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
+    let (text, size, weight, one_line) = match control {
+        Control::Button(button) => {
+            let weight = if button.main { 600 } else { 500 };
+            (&button.text, theme.font_size, weight, true)
+        }
+        Control::Label(label) => {
+            let (size, weight) = if label.title {
+                (theme.title_size, 600)
+            } else {
+                (theme.font_size, 400)
+            };
+            (&label.text, size, weight, label.one_line)
+        }
+    };
+    let mut format = TextFormat::new(&theme.font, size).with_weight(FontWeight(weight));
+    if one_line {
+        format = format
+            .with_word_wrapping(WordWrapping::NoWrap)
+            .with_trimming(Trimming::Character);
+        let text: Vec<_> = text.lines().collect();
+        return TextLayout::new(&text.join(" "), &format, ONE_LINE, ONE_LINE);
+    }
+    TextLayout::new(text, &format, ONE_LINE, ONE_LINE)
 }
 
 /// Moves the edges to the nearest pixels, or a straight edge would be blurred.

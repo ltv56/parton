@@ -25,6 +25,9 @@ pub struct Color {
 pub struct Theme {
     /// Behind the controls. The app draws this itself.
     pub window: Color,
+    /// Text on the window, and text that matters less.
+    pub on_window: Color,
+    pub quiet: Color,
     /// An ordinary button, and what is written on it.
     pub fill: Color,
     pub on_fill: Color,
@@ -42,6 +45,7 @@ pub struct Theme {
     pub focus: Color,
     pub font: String,
     pub font_size: f32,
+    pub title_size: f32,
     pub button_height: f32,
     pub button_radius: f32,
 }
@@ -101,6 +105,8 @@ impl Theme {
     pub fn light() -> Self {
         Self {
             window: Color::rgb(0xF0EFF2),
+            on_window: Color::rgb(0x17171B),
+            quiet: Color::rgb(0x5F5E68),
             fill: Color::rgb(0xE2E1E8),
             on_fill: Color::rgb(0x17171B),
             fill_hover: Color::rgb(0xD7D6DE),
@@ -118,6 +124,8 @@ impl Theme {
     pub fn contrast() -> Self {
         Self {
             window: system_color(COLOR_WINDOW),
+            on_window: system_color(COLOR_WINDOWTEXT),
+            quiet: system_color(COLOR_WINDOWTEXT),
             fill: system_color(COLOR_BTNFACE),
             on_fill: system_color(COLOR_BTNTEXT),
             fill_hover: system_color(COLOR_HIGHLIGHT),
@@ -145,6 +153,8 @@ impl Theme {
     pub fn dark() -> Self {
         Self {
             window: Color::rgb(0x151518),
+            on_window: Color::rgb(0xF4F3F7),
+            quiet: Color::rgb(0xA3A2AC),
             fill: Color::rgb(0x2E2E34),
             on_fill: Color::rgb(0xF4F3F7),
             fill_hover: Color::rgb(0x3A3A41),
@@ -157,6 +167,7 @@ impl Theme {
             focus: Color::rgb(0xF4F3F7),
             font: font(),
             font_size: 14.5,
+            title_size: 21.0,
             button_height: 36.0,
             button_radius: 11.0,
         }

@@ -57,7 +57,19 @@ impl Bitmap {
         self.width
     }
 
+    /// All colours, row by row. Much faster than one by one.
+    #[allow(dead_code, reason = "not every test needs it")]
+    pub fn pixels(&self) -> Vec<u32> {
+        let count = (self.width * self.height) as usize;
+        unsafe {
+            let _ = GdiFlush();
+            let all = std::slice::from_raw_parts(self.bits, count).iter();
+            all.map(|pixel| pixel & 0xFFFFFF).collect()
+        }
+    }
+
     /// The colour as 0xRRGGBB.
+    #[allow(dead_code, reason = "not every test needs it")]
     pub fn pixel(&self, x: u32, y: u32) -> u32 {
         assert!(x < self.width && y < self.height);
         unsafe {

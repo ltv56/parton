@@ -1,7 +1,7 @@
 use taffy::prelude::*;
 use taffy::{LayoutInput, LayoutOutput};
 
-use crate::Button;
+use crate::{Button, Label};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -12,12 +12,17 @@ pub struct Area {
     pub bottom: f32,
 }
 
-/// Something to show: a [`Button`] or a [`Group`].
+/// Something to show: a [`Button`], a [`Label`] or a [`Group`].
 pub struct Item<Id>(What<Id>);
 
 enum What<Id> {
-    Button(Button<Id>),
+    Control(Control<Id>),
     Group(Group<Id>),
+}
+
+pub(crate) enum Control<Id> {
+    Button(Button<Id>),
+    Label(Label),
 }
 
 /// Items next to each other, or below each other.
@@ -25,6 +30,7 @@ pub struct Group<Id> {
     direction: FlexDirection,
     gap: f32,
     padding: f32,
+    fill: bool,
     items: Vec<Item<Id>>,
 }
 
@@ -56,6 +62,7 @@ impl<Id> Group<Id> {
             direction,
             gap: 8.0,
             padding: 0.0,
+            fill: false,
             items: Vec::new(),
         }
     }
@@ -77,6 +84,12 @@ impl<Id> Group<Id> {
         self
     }
 
+    /// Takes all the room that the others in the row leave, so what comes next is at the right edge.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+
     fn style(&self) -> Style {
         let middle = self.direction == FlexDirection::Row;
         Style {
@@ -88,14 +101,20 @@ impl<Id> Group<Id> {
             },
             gap: length(self.gap),
             padding: length(self.padding),
-            ..Default::default()
+            ..room(self.fill)
         }
     }
 }
 
 impl<Id> From<Button<Id>> for Item<Id> {
     fn from(button: Button<Id>) -> Self {
-        Self(What::Button(button))
+        Self(What::Control(Control::Button(button)))
+    }
+}
+
+impl<Id> From<Label> for Item<Id> {
+    fn from(label: Label) -> Self {
+        Self(What::Control(Control::Label(label)))
     }
 }
 
@@ -107,7 +126,7 @@ impl<Id> From<Group<Id>> for Item<Id> {
 
 impl Layout {
     /// Also returns the controls in `content`, in their order.
-    pub(crate) fn new<Id>(content: Item<Id>) -> (Self, Vec<Button<Id>>) {
+    pub(crate) fn new<Id>(content: Item<Id>) -> (Self, Vec<Control<Id>>) {
         let mut tree = TaffyTree::new();
         // Whole units are not whole pixels on most screens. The drawing takes care of that.
         tree.disable_rounding();
@@ -118,17 +137,24 @@ impl Layout {
         (Self { tree, window }, controls)
     }
 
-    /// `measure` gets the number of a control and tells how large it wants to be.
+    /// `measure` gets the number of a control and how wide it can be, and tells how large it wants to be.
     pub(crate) fn places(
         &mut self,
         (width, height): (f32, f32),
-        measure: impl Fn(usize) -> (f32, f32),
+        mut measure: impl FnMut(usize, f32) -> (f32, f32),
     ) -> Vec<Area> {
         let mut style = self.tree.style(self.window).expect(OURS).clone();
         style.size = Size::from_lengths(width, height);
         self.tree.set_style(self.window, style).expect(OURS);
         let measure = |input: LayoutInput, _, control: Option<&mut usize>, _: &Style| {
-            let (width, height) = control.map_or((0.0, 0.0), |control| measure(*control));
+            let room = input.known_dimensions.width.unwrap_or_else(|| {
+                let room = input.available_space.width;
+                room.into_option().unwrap_or(match room {
+                    AvailableSpace::MinContent => 0.0,
+                    _ => f32::INFINITY,
+                })
+            });
+            let (width, height) = control.map_or((0.0, 0.0), |at| measure(*at, room));
             LayoutOutput::from_outer_size(Size {
                 width: input.known_dimensions.width.unwrap_or(width),
                 height: input.known_dimensions.height.unwrap_or(height),
@@ -171,6 +197,17 @@ impl Layout {
     }
 }
 
+fn room(fill: bool) -> Style {
+    if !fill {
+        return Style::default();
+    }
+    Style {
+        flex_grow: 1.0,
+        flex_basis: length(0.0),
+        ..Default::default()
+    }
+}
+
 /// Taffy only fails for a node of another tree.
 const OURS: &str = "the node is from this tree";
 
@@ -178,16 +215,19 @@ fn node<Id>(
     tree: &mut TaffyTree<usize>,
     item: Item<Id>,
     in_column: bool,
-    controls: &mut Vec<Button<Id>>,
+    controls: &mut Vec<Control<Id>>,
 ) -> NodeId {
     let made = match item.0 {
-        What::Button(button) => {
-            controls.push(button);
-            let style = Style {
-                // as wide as its text, also in a column
-                align_self: in_column.then_some(AlignSelf::START),
-                ..Default::default()
+        What::Control(control) => {
+            let style = match &control {
+                Control::Button(_) => Style {
+                    // as wide as its text, also in a column
+                    align_self: in_column.then_some(AlignSelf::START),
+                    ..Default::default()
+                },
+                Control::Label(label) => room(label.fill),
             };
+            controls.push(control);
             tree.new_leaf_with_context(style, controls.len() - 1)
         }
         What::Group(group) => {

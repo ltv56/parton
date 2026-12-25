@@ -8,7 +8,7 @@ Parton is a toolkit, not a framework. Your app keeps its window, its message loo
 
 ## What is not there yet
 
-- Text fields and lists. There are only buttons, in rows and columns, in the crate `parton-ui` so far. The rest you draw yourself with Direct2D.
+- Text fields and lists. There are only buttons and labels, in rows and columns, in the crate `parton-ui` so far. The rest you draw yourself with Direct2D.
 - Accessibility for what you draw yourself. A screen reader finds nothing in a picture. It does find the controls of `parton-ui`.
 - Parts for apps that talk to each other, and tools to test an app from the outside. Both are planned.
 
@@ -236,7 +236,7 @@ It panics instead of returning errors: on a negative width, so clamp the width o
 
 ## Controls
 
-`parton-ui` is a crate of its own, so an app that only draws does not pay for it. You say which buttons there are, in rows and columns, pass on what the mouse and the keyboard do, and get back the `id` of the one that was clicked. It keeps the small things: what is under the mouse, what has the focus, what is still moving.
+`parton-ui` is a crate of its own, so an app that only draws does not pay for it. You say which buttons and labels there are, in rows and columns, pass on what the mouse and the keyboard do, and get back the `id` of the one that was clicked. It keeps the small things: what is under the mouse, what has the focus, what is still moving.
 
 It follows the light, dark or contrast theme of Windows, or takes colours and sizes of your own. Screen readers find the buttons through [AccessKit](https://github.com/AccessKit/accesskit). To try it, and to see how it fits into a message loop:
 
