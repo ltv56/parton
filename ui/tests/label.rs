@@ -215,3 +215,36 @@ fn a_label_does_nothing() {
     ui.focus_next(true);
     assert_eq!(ui.press_focused(now), Some(2));
 }
+
+#[test]
+fn a_small_text_is_smaller() {
+    let now = Instant::now();
+    let height = |label: Label| {
+        let mut ui = Ui::new(Theme::light());
+        ui.set_size((300.0, 300.0), now);
+        let column = Group::column().gap(0.0).with(label);
+        ui.show(column.with(Button::new(1, "Lưu")), now);
+        ui.area(&1).unwrap().top
+    };
+    let [small, normal, title] = [
+        Label::new("Mỗi ngày").small(),
+        Label::new("Mỗi ngày"),
+        Label::new("Mỗi ngày").title(),
+    ]
+    .map(height);
+    assert!(small < normal && normal < title, "{small} {normal} {title}");
+}
+
+#[test]
+fn the_lines_of_a_text_are_not_too_close() {
+    let now = Instant::now();
+    let height = |text: &str| {
+        let mut ui = Ui::new(Theme::light());
+        ui.set_size((300.0, 300.0), now);
+        let column = Group::column().gap(0.0).with(Label::new(text));
+        ui.show(column.with(Button::new(1, "Lưu")), now);
+        ui.area(&1).unwrap().top
+    };
+    let line = height("Một\nHai\nBa") - height("Một\nHai");
+    assert!(line >= 1.4 * Theme::light().font_size, "{line}");
+}

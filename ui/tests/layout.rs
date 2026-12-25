@@ -12,6 +12,23 @@ fn places(content: impl Into<Item<u32>>, size: (f32, f32)) -> Vec<Area> {
     (1..).map_while(|id| ui.area(&id)).collect()
 }
 
+#[test]
+fn the_space_above_and_below_can_be_another_one() {
+    for (group, top) in [
+        (Group::row().padding(20.0).padding_y(6.0), 6.0),
+        (Group::row().padding_y(6.0).padding(20.0), 6.0),
+        (Group::row().padding(20.0).padding_y(0.0), 0.0),
+    ] {
+        let inner = group.with(Button::new(1, "One"));
+        let column = Group::column().gap(0.0).with(inner);
+        let [one, below] = places(column.with(Button::new(2, "Below")), (500.0, 300.0))[..] else {
+            panic!("two buttons")
+        };
+        assert_eq!((one.left, one.top), (20.0, top));
+        assert_eq!(below.top, one.bottom + top);
+    }
+}
+
 fn width(area: &Area) -> f32 {
     area.right - area.left
 }

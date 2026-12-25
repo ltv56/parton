@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
-use windows_text::{FontWeight, TextFormat, TextLayout, Trimming, WordWrapping};
+use windows_text::{FontWeight, LineSpacing, TextFormat, TextLayout, Trimming, WordWrapping};
 
 use crate::accessibility::{CLICK, FOCUS, MOVE, SHOW};
 use crate::layout::{Control, Layout, Place};
@@ -25,6 +25,8 @@ use crate::{
 };
 
 const SIDE: f32 = 15.0;
+/// How far apart the lines of an ordinary text are. A bit more than the font wants is easier to read.
+const LINES: f32 = 1.085;
 /// Wider than any screen, so a text stays on one line.
 const ONE_LINE: f32 = 100_000.0;
 /// A word that is longer may be cut in two, so it does not push the next control out of the window.
@@ -1248,7 +1250,9 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
         Control::Checkbox(checkbox) => (checkbox.text.as_str(), theme.font_size, 400, false),
         Control::Label(label) => {
             let (size, weight) = if label.title {
-                (theme.title_size, 600)
+                (theme.title_size, 650)
+            } else if label.small {
+                (theme.small_size, 400)
             } else {
                 (theme.font_size, 400)
             };
@@ -1256,6 +1260,15 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
         }
     };
     let mut format = TextFormat::new(&theme.font, size).with_weight(FontWeight(weight));
+    if let Control::Label(Label {
+        title: false,
+        small: false,
+        ..
+    })
+    | Control::Checkbox(_) = control
+    {
+        format = format.with_line_spacing(LineSpacing::Proportional(LINES));
+    }
     if one_line {
         format = format
             .with_word_wrapping(WordWrapping::NoWrap)

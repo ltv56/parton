@@ -41,6 +41,7 @@ pub struct Group<Id> {
     direction: FlexDirection,
     gap: f32,
     padding: Option<f32>,
+    padding_y: Option<f32>,
     card: bool,
     fill: bool,
     scroll: Option<Id>,
@@ -127,6 +128,7 @@ impl<Id> Group<Id> {
             direction,
             gap: 8.0,
             padding: None,
+            padding_y: None,
             card: false,
             fill: false,
             scroll: None,
@@ -148,6 +150,12 @@ impl<Id> Group<Id> {
     /// The space around all items. When you don't say, it is 16 on a card, and else there is none.
     pub fn padding(mut self, padding: f32) -> Self {
         self.padding = Some(padding);
+        self
+    }
+
+    /// The space above and below, when it is not the same as at the sides.
+    pub fn padding_y(mut self, padding: f32) -> Self {
+        self.padding_y = Some(padding);
         self
     }
 
@@ -188,7 +196,12 @@ impl<Id> Group<Id> {
                 AlignItems::STRETCH
             },
             gap: length(self.gap),
-            padding: length(self.sides()),
+            padding: Rect {
+                left: length(self.sides()),
+                right: length(self.sides()),
+                top: length(self.padding_y.unwrap_or(self.sides())),
+                bottom: length(self.padding_y.unwrap_or(self.sides())),
+            },
             ..room(self.fill)
         }
     }

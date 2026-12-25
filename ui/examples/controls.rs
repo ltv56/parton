@@ -48,18 +48,22 @@ const ASKED: u32 = WM_APP;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Id {
-    Save,
-    Close,
-    Dark,
-    Count,
-    Small,
-    Normal,
-    Large,
-    Corners,
-    Name,
-    Word,
-    Note,
+    Settings,
+    States,
     Page,
+    Name,
+    System,
+    Light,
+    Dark,
+    Remind,
+    Startup,
+    TextSize,
+    Pinyin,
+    Save,
+    Cancel,
+    Password,
+    Note,
+    Off,
 }
 
 struct App {
@@ -67,15 +71,16 @@ struct App {
     ui: Ui<Id>,
     accessibility: Accessibility,
     fields: Fields<Id>,
-    saved: u32,
-    /// Which size of text is chosen.
-    size: Id,
-    /// How round the buttons are.
-    corners: f32,
-    /// The count is hidden.
-    uncounted: bool,
-    /// The user wants light instead of dark, or dark instead of light.
-    swapped: bool,
+    page: Id,
+    /// System, Light or Dark.
+    look: Id,
+    remind: bool,
+    startup: bool,
+    pinyin: bool,
+    /// In percent.
+    text_size: f64,
+    /// There is something to save.
+    changed: bool,
 }
 
 thread_local! {
@@ -90,78 +95,131 @@ impl App {
             ui: Ui::new(theme()),
             accessibility: Accessibility::new(hwnd.0, ASKED),
             fields: Fields::new(hwnd.0),
-            saved: 0,
-            size: Id::Normal,
-            corners: Theme::light().button_radius,
-            uncounted: false,
-            swapped: false,
+            page: Id::Settings,
+            look: Id::System,
+            remind: true,
+            startup: false,
+            pinyin: true,
+            text_size: 100.0,
+            changed: true,
         };
+        app.fields.set_text(&Id::Name, "Nguyễn Minh Ánh");
         app.show();
         Ok(app)
     }
 
     /// Says what is in the window, now that something changed.
     fn show(&mut self) {
-        let close = match self.saved {
-            0 => "Close".into(),
-            _ if self.uncounted => "Close".into(),
-            count => format!("Close ({count} saved)"),
+        let title = match self.page {
+            Id::States => "States",
+            _ => "Settings",
         };
-        let look = Group::column()
-            .gap(2.0)
-            .fill()
-            .with(Label::new("Dark window"))
-            .with(Label::new("It starts with what you chose in the settings of Windows").quiet());
-        let look = Group::row().card().gap(24.0).with(look).with(Switch::new(
-            Id::Dark,
-            "Dark window",
-            self.ui.theme().is_dark(),
-        ));
-        let count = Checkbox::new(Id::Count, "Count how often I save", !self.uncounted);
-        let size = Picker::new("Size of the text", self.size)
-            .choice(Id::Small, "Small")
-            .choice(Id::Normal, "Normal")
-            .choice(Id::Large, "Large");
-        let corners = Slider::new(Id::Corners, "Round corners", self.corners.into())
-            .range(0.0, 18.0)
+        let pages = Picker::new("Pages", self.page)
+            .choice(Id::Settings, "Settings")
+            .choice(Id::States, "States");
+        let head = Group::row()
+            .with(Label::new(title).title().fill())
+            .with(pages);
+        let page = match self.page {
+            Id::States => self.states(),
+            _ => self.settings(),
+        };
+        let page = page.padding(20.0).padding_y(6.0).gap(12.0).scroll(Id::Page);
+        let window = Group::column()
+            .gap(0.0)
+            .with(Group::column().padding(20.0).padding_y(12.0).with(head))
+            .with(page);
+        self.ui.show(window, Instant::now());
+    }
+
+    fn settings(&self) -> Group<Id> {
+        let you = Group::column()
+            .card()
+            .gap(14.0)
+            .with(row("Display name").with(Field::new(Id::Name, "Display name")))
+            .with(
+                row("Theme").with(
+                    Picker::new("Theme", self.look)
+                        .choice(Id::System, "System")
+                        .choice(Id::Light, "Light")
+                        .choice(Id::Dark, "Dark"),
+                ),
+            );
+        let remind =
+            "Nhắc tôi ôn lại những từ đã lưu hôm qua, kể cả khi đang mở ứng dụng toàn màn hình";
+        let remind = Group::row()
+            .gap(16.0)
+            .with(
+                Group::column()
+                    .gap(0.0)
+                    .fill()
+                    .with(Label::new(remind))
+                    .with(Label::new("Every day at 20:30").small().quiet()),
+            )
+            .with(Switch::new(Id::Remind, "Remind me", self.remind));
+        let size = Slider::new(Id::TextSize, "Text size", self.text_size)
+            .range(80.0, 200.0)
             .step(1.0)
-            .text(format!("{}", self.corners));
-        let corners = Group::row()
-            .gap(16.0)
-            .with(Label::new("Round corners").one_line())
-            .with(corners);
-        let name = self.fields.text(&Id::Name);
-        let mut hello = Group::row()
-            .gap(16.0)
-            .with(Label::new("Your name").one_line())
-            .with(Field::new(Id::Name, "Your name").hint("Ann"));
-        if !name.is_empty() {
-            hello = hello.with(Label::new(format!("Hi, {name}!")).one_line());
-        }
-        let content = Group::column()
-            .padding(24.0)
-            .gap(12.0)
+            .text(format!("{}%", self.text_size));
+        let size = Group::column()
+            .gap(0.0)
+            .with(Label::new("Text size"))
+            .with(size);
+        let words = Group::column()
+            .card()
+            .gap(14.0)
+            .with(remind)
+            .with(row("Start with Windows").with(Switch::new(
+                Id::Startup,
+                "Start with Windows",
+                self.startup,
+            )))
+            .with(size)
+            .with(Checkbox::new(
+                Id::Pinyin,
+                "Show pinyin above 汉字",
+                self.pinyin,
+            ));
+        let download = Group::column()
+            .card()
+            .gap(9.0)
+            .with(row("Downloading dictionary").with(Label::new("31 of 50 MB").small().quiet()))
+            .with(Progress::new("Downloading dictionary", 0.62));
+        let actions = Group::row()
+            .gap(10.0)
             .with(
                 Button::new(Id::Save, "Save changes")
-                    .tip("It only counts how often you save")
-                    .main(),
+                    .tip("Ctrl+S in most apps")
+                    .main()
+                    .enabled(self.changed),
             )
-            .with(Button::new(Id::Close, close))
-            .with(look)
-            .with(count)
-            .with(size)
-            .with(corners)
-            .with(Progress::new("Saved of 40", self.saved as f32 / 40.0))
-            .with(hello)
+            .with(Button::new(Id::Cancel, "Cancel"));
+        Group::column()
+            .with(you)
+            .with(words)
+            .with(download)
+            .with(actions)
+    }
+
+    /// What the other page has no use for.
+    fn states(&self) -> Group<Id> {
+        let write = Group::column()
+            .card()
+            .gap(14.0)
             .with(
-                Field::new(Id::Word, "Password")
-                    .hint("Password, once there is a name")
-                    .password()
-                    .enabled(!name.is_empty()),
+                Field::new(Id::Password, "Password")
+                    .hint("Password")
+                    .password(),
             )
             .with(Field::new(Id::Note, "Note").hint("Note").lines(3))
-            .scroll(Id::Page);
-        self.ui.show(content, Instant::now());
+            .with(Field::new(Id::Off, "Off").hint("Off").enabled(false));
+        let off = Group::row()
+            .card()
+            .gap(18.0)
+            .with(Button::new(Id::Save, "Disabled").enabled(false))
+            .with(Switch::new(Id::Remind, "Disabled", true).enabled(false))
+            .with(Checkbox::new(Id::Pinyin, "Disabled", false).enabled(false));
+        Group::column().with(write).with(off)
     }
 
     fn paint(&mut self, hwnd: HWND, hdc: HDC) -> Result<()> {
@@ -199,19 +257,16 @@ fn theme() -> Theme {
 /// Also at the start: Windows draws the title bar light until it hears otherwise.
 fn follow_theme(hwnd: HWND) {
     let dark = with_app(|app| {
-        let theme = match (theme(), app.swapped) {
-            (theme, true) if theme.is_dark() => Theme::light(),
-            (_, true) => Theme::dark(),
-            (theme, false) => theme,
+        let theme = match app.look {
+            Id::Light => Theme::light(),
+            Id::Dark => Theme::dark(),
+            _ => theme(),
         };
-        let font_size = match app.size {
-            Id::Small => 12.5,
-            Id::Large => 18.0,
-            _ => theme.font_size,
-        };
+        let larger = app.text_size as f32 / 100.0;
         let theme = Theme {
-            font_size,
-            button_radius: app.corners,
+            font_size: theme.font_size * larger,
+            small_size: theme.small_size * larger,
+            title_size: theme.title_size * larger,
             ..theme
         };
         app.ui.set_theme(theme, Instant::now());
@@ -225,6 +280,11 @@ fn follow_theme(hwnd: HWND) {
         // Windows 10 before 2004 does not know it. Then the title bar stays light.
         let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, from, size) };
     }
+}
+
+/// What it is about, and at the right edge what comes next.
+fn row(text: &str) -> Group<Id> {
+    Group::row().gap(16.0).with(Label::new(text).fill())
 }
 
 /// None before the window is ready. Don't call anything in `change` that sends a window message, or it
@@ -251,33 +311,26 @@ fn place_fields() {
 }
 
 fn clicked(hwnd: HWND, id: Id) {
-    match id {
-        Id::Save => {
-            with_app(|app| {
-                app.saved += 1;
-                app.show();
-            });
+    let change = |app: &mut App| {
+        app.changed |= !matches!(id, Id::Settings | Id::States);
+        match id {
+            Id::Remind => app.remind = !app.remind,
+            Id::Startup => app.startup = !app.startup,
+            Id::Pinyin => app.pinyin = !app.pinyin,
+            Id::System | Id::Light | Id::Dark => app.look = id,
+            Id::Save => app.changed = false,
+            Id::Settings | Id::States => app.page = id,
+            // The user let go of the slider. An app can save the value now.
+            _ => {}
         }
-        Id::Small | Id::Normal | Id::Large => {
-            with_app(|app| app.size = id);
-            follow_theme(hwnd);
-        }
-        // The user let go of it. An app can save the value now.
-        Id::Corners | Id::Name | Id::Word | Id::Note | Id::Page => {}
-        Id::Count => {
-            with_app(|app| {
-                app.uncounted = !app.uncounted;
-                app.show();
-            });
-        }
-        Id::Dark => {
-            with_app(|app| app.swapped = !app.swapped);
-            follow_theme(hwnd);
-        }
-        Id::Close => {
-            let _ = unsafe { DestroyWindow(hwnd) };
-        }
+        app.show();
+    };
+    if id == Id::Cancel {
+        let _ = unsafe { DestroyWindow(hwnd) };
+        return;
     }
+    with_app(change);
+    follow_theme(hwnd);
 }
 
 /// Returns false for a key that nothing here wants.
@@ -442,12 +495,18 @@ fn run(hwnd: HWND) -> Result<()> {
     loop {
         // Here and not after every message: a mouse sends many of them while it moves the slider.
         if let Some((_, value)) = with_app(|app| app.ui.new_value()).flatten() {
-            with_app(|app| app.corners = value as f32);
+            with_app(|app| {
+                app.text_size = value;
+                app.changed = true;
+            });
             follow_theme(hwnd);
         }
         place_fields();
         while let Some((_, event)) = with_app(|app| app.fields.event()).flatten() {
-            with_app(App::show);
+            with_app(|app| {
+                app.changed = true;
+                app.show();
+            });
             if event == FieldEvent::Entered {
                 clicked(hwnd, Id::Save);
             }
@@ -507,8 +566,8 @@ fn main() -> Result<()> {
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            (420.0 * scale) as i32,
-            (606.0 * scale) as i32,
+            (496.0 * scale) as i32,
+            (651.0 * scale) as i32,
             None,
             None,
             Some(instance),

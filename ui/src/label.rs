@@ -5,6 +5,7 @@
 pub struct Label {
     pub(crate) text: String,
     pub(crate) title: bool,
+    pub(crate) small: bool,
     pub(crate) quiet: bool,
     pub(crate) one_line: bool,
     pub(crate) fill: bool,
@@ -15,6 +16,7 @@ impl Label {
         Self {
             text: text.into(),
             title: false,
+            small: false,
             quiet: false,
             one_line: false,
             fill: false,
@@ -24,6 +26,12 @@ impl Label {
     /// Larger, for the name of what is below it.
     pub fn title(mut self) -> Self {
         self.title = true;
+        self
+    }
+
+    /// Smaller, for a note below or beside another text.
+    pub fn small(mut self) -> Self {
+        self.small = true;
         self
     }
 
