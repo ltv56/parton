@@ -4,7 +4,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use windows::Win32::Foundation::{
-    D2DERR_RECREATE_TARGET, D2DERR_WRONG_STATE, E_INVALIDARG, HMODULE, HWND,
+    CloseHandle, D2DERR_RECREATE_TARGET, D2DERR_WRONG_STATE, E_INVALIDARG, HMODULE, HWND,
+    WAIT_FAILED, WAIT_OBJECT_0,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
@@ -29,8 +30,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+    IDXGIDevice, IDXGIDevice2, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
 };
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_core::{Error, Interface, Result};
 
 use crate::frame_timer::FrameTimer;
@@ -59,6 +61,8 @@ pub struct EffectSurface {
     hwnd: HWND,
     effect: Box<[u8]>,
     dpi: Cell<f32>,
+    /// Where the next frame goes in the window.
+    place: Cell<(i32, i32)>,
     painting: Cell<bool>,
     /// None after the devices were lost and could not be made again.
     devices: LeakOnExit<RefCell<Option<Rc<Devices>>>>,
@@ -81,8 +85,8 @@ struct Devices {
     timer: FrameTimer,
     /// When the screen has the last frame.
     on_screen: Cell<Option<Instant>>,
-    /// What the window shows. Not always the chain of `canvas`: that one can be new.
-    shown: RefCell<Option<IDXGISwapChain1>>,
+    /// What the window shows, and where. Not always the chain of `canvas`: that one can be new.
+    shown: RefCell<Option<(IDXGISwapChain1, (i32, i32))>>,
 }
 
 /// The pictures that Windows shows in turn, and the one to draw next.
@@ -99,6 +103,7 @@ struct Canvas {
 #[derive(Clone, Copy)]
 struct Scene<'a> {
     size: (u32, u32),
+    place: (i32, i32),
     dpi: f32,
     params: &'a [[f32; 4]],
     shapes: &'a [Shape],
@@ -129,6 +134,7 @@ impl EffectSurface {
             hwnd,
             effect: effect.into(),
             dpi: Cell::new(dpi),
+            place: Cell::new((0, 0)),
             painting: Cell::new(false),
             devices: LeakOnExit::new(RefCell::new(Some(Rc::new(devices)))),
         })
@@ -141,7 +147,21 @@ impl EffectSurface {
         Ok(())
     }
 
-    /// Draws one frame and gives it to the window, at its top left corner.
+    /// Puts the next frame somewhere else in the window, counted in pixels from the top left corner. The
+    /// frame before it stays where it is until then, and what is outside the window is cut off.
+    ///
+    /// When a window moves, Windows shows its last frame at the new place for a moment. So for a picture
+    /// that grows to the left or up, make the window large enough from the start: only the frames take
+    /// memory. Then give each frame its size and place, and nothing wrong is ever on the screen.
+    ///
+    /// Every new place makes new pictures. To move something for many frames, draw it at another
+    /// place in frames that stay where they are.
+    pub fn set_place(&self, place: (i32, i32)) {
+        self.place.set(place);
+    }
+
+    /// Draws one frame and gives it to the window, at its top left corner or where
+    /// [`set_place`](Self::set_place) says.
     ///
     /// `size` is in pixels, and an empty one is refused. `params` are the numbers for the effect, at
     /// most 4096 rows. `shapes` tell where it has something to show, at most 32, and the rest of the frame
@@ -173,6 +193,7 @@ impl EffectSurface {
         let _painting = Painting(&self.painting);
         let scene = Scene {
             size,
+            place: self.place.get(),
             dpi: self.dpi.get(),
             params,
             shapes,
@@ -210,7 +231,7 @@ impl EffectSurface {
         let (canvas, painted) = devices.paint(scene, paint)?;
         // SAFETY: no input. A status such as "the window is covered" is no error.
         unsafe { canvas.chain.Present(0, DXGI_PRESENT(0)) }.ok()?;
-        devices.show(&canvas.chain)?;
+        devices.show(&canvas.chain, scene.place)?;
         // Last: a new chain can miss the frame that was next before `show`.
         devices.on_screen.set(Some(devices.timer.next_time()));
         Ok(painted)
@@ -264,7 +285,7 @@ impl Devices {
         scene: Scene,
         paint: &mut impl FnMut(&EffectFrame) -> Result<R>,
     ) -> Result<(Canvas, R)> {
-        let canvas = self.canvas(scene.size)?;
+        let canvas = self.canvas(scene.size, scene.place)?;
         self.shader.run(&canvas.view, scene)?;
         // A new context for every frame, so nothing is left from the last one: no transform, no clip,
         // no frame that a panic left open.
@@ -291,21 +312,50 @@ impl Devices {
 
     /// Puts the pictures of `chain` in the window. Only after the first one is drawn: until then the window
     /// keeps what it has.
-    fn show(&self, chain: &IDXGISwapChain1) -> Result<()> {
-        if self.shown.borrow().as_ref() != Some(chain) {
+    fn show(&self, chain: &IDXGISwapChain1, place: (i32, i32)) -> Result<()> {
+        let next = (chain.clone(), place);
+        if self.shown.borrow().as_ref() != Some(&next) {
+            self.finish_drawing()?;
             // SAFETY: the visual keeps the chain alive.
             unsafe {
                 self.visual.SetContent(chain)?;
+                self.visual.SetOffsetX2(place.0 as f32)?;
+                self.visual.SetOffsetY2(place.1 as f32)?;
                 self.compositor.Commit()?;
             }
-            self.shown.replace(Some(chain.clone()));
+            self.shown.replace(Some(next));
         }
         Ok(())
     }
 
-    fn canvas(&self, size: (u32, u32)) -> Result<Canvas> {
+    /// Direct3D draws on other threads. Windows waits for that before it goes on to the next picture of a
+    /// chain, but it shows a new chain right away, ready or not.
+    fn finish_drawing(&self) -> Result<()> {
+        // SAFETY: no pointers, and the event is open until the wait is over. A drawing that takes a
+        // second is stuck, and then the event stays open, since it can still be set.
+        unsafe {
+            let done = CreateEventW(None, true, false, None)?;
+            self.direct3d
+                .cast::<IDXGIDevice2>()?
+                .EnqueueSetEvent(done)?;
+            match WaitForSingleObject(done, 1000) {
+                WAIT_OBJECT_0 => CloseHandle(done),
+                WAIT_FAILED => Err(Error::from_thread()),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    fn canvas(&self, size: (u32, u32), place: (i32, i32)) -> Result<Canvas> {
         // Taken out, so nothing broken stays behind when a call below fails.
-        let canvas = match self.canvas.take() {
+        let canvas = self.canvas.take();
+        // A frame and a new place for its chain can reach the screen one after the other. A new chain
+        // has its first frame already when it takes the place of the old one, so both change at once.
+        let elsewhere = |canvas: &Canvas| match &*self.shown.borrow() {
+            Some((chain, at)) => *chain == canvas.chain && *at != place,
+            None => false,
+        };
+        let canvas = match canvas.filter(|canvas| !elsewhere(canvas)) {
             Some(canvas) if canvas.size == size => canvas,
             Some(Canvas {
                 chain, view, next, ..
@@ -431,7 +481,10 @@ mod tests {
     };
     use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
     use windows::Win32::Graphics::Dwm::DwmFlush;
-    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetPixel, ReleaseDC, SRCCOPY, SelectObject,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_SHOWWINDOW,
         SetLayeredWindowAttributes, SetWindowPos, WINDOW_EX_STYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -474,6 +527,18 @@ mod tests {
             Self::with(WINDOW_EX_STYLE(0))
         }
 
+        /// In the corner of the screen. Clicks go through it.
+        fn on_screen(side: i32) -> Self {
+            let style = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE;
+            let window = Self::with(style);
+            unsafe {
+                SetLayeredWindowAttributes(window.0, COLORREF(0), 255, LWA_ALPHA).unwrap();
+                let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                SetWindowPos(window.0, Some(HWND_TOPMOST), 0, 0, side, side, flags).unwrap();
+            }
+            window
+        }
+
         fn with(style: WINDOW_EX_STYLE) -> Self {
             let style = style | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
             let (class, title) = (w!("Static"), w!(""));
@@ -505,6 +570,7 @@ mod tests {
             let devices = self.devices.borrow().clone().unwrap();
             let scene = Scene {
                 size,
+                place: self.place.get(),
                 dpi: self.dpi.get(),
                 params,
                 shapes,
@@ -1101,19 +1167,54 @@ mod tests {
         );
     }
 
+    /// Draws for two seconds, much more often than the screen shows a frame. Returns how many frames of
+    /// the screen were looked at, and in how many one of five places on the diagonal was not white.
+    fn not_white(place: impl Fn(i32) -> i32 + Sync, draw: impl Fn()) -> (u32, u32) {
+        draw();
+        std::thread::sleep(Duration::from_millis(200));
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let (mut seen, mut wrong) = (0, 0);
+                // One copy of the diagonal's square, since every look at the screen waits for it.
+                let side = place(5) + 1;
+                let (screen, copy, picture) = unsafe {
+                    let screen = GetDC(None);
+                    let copy = CreateCompatibleDC(Some(screen));
+                    let picture = CreateCompatibleBitmap(screen, side, side);
+                    SelectObject(copy, picture.into());
+                    (screen, copy, picture)
+                };
+                while !done.load(Ordering::Relaxed) {
+                    // waits for the next frame of the screen
+                    unsafe { DwmFlush() }.unwrap();
+                    unsafe { BitBlt(copy, 0, 0, side, side, Some(screen), 0, 0, SRCCOPY) }.unwrap();
+                    let white = |at| unsafe { GetPixel(copy, at, at) } == COLORREF(0x00ff_ffff);
+                    seen += 1;
+                    wrong += u32::from(!(1..6).map(&place).all(white));
+                }
+                unsafe {
+                    let _ = DeleteDC(copy);
+                    let _ = DeleteObject(picture.into());
+                    ReleaseDC(None, screen);
+                }
+                (seen, wrong)
+            });
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(2) {
+                draw();
+            }
+            done.store(true, Ordering::Relaxed);
+            watcher.join().unwrap()
+        })
+    }
+
     /// Needs a screen, and shows a window for two seconds.
     #[test]
     #[ignore]
     fn the_screen_never_shows_a_frame_that_is_not_ready() {
         const SIDE: i32 = 300;
-        // Clicks go through it.
-        let style = WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE;
-        let window = Hidden::with(style);
-        unsafe {
-            SetLayeredWindowAttributes(window.0, COLORREF(0), 255, LWA_ALPHA).unwrap();
-            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-            SetWindowPos(window.0, Some(HWND_TOPMOST), 0, 0, SIDE, SIDE, flags).unwrap();
-        }
+        let window = Hidden::on_screen(SIDE);
         // Black first, and white over it, so black on the screen is a frame that is not ready.
         let black =
             "float4 effect(float2 p, uint shapes, float layer) { return float4(0, 0, 0, 1); }";
@@ -1124,33 +1225,29 @@ mod tests {
             let white = |frame: &EffectFrame| fill(frame, all, 1.0);
             surface.draw(size, &[], &EVERYWHERE, white).unwrap();
         };
-        draw();
-        std::thread::sleep(Duration::from_millis(200));
+        let (seen, wrong) = not_white(|i| i * SIDE / 6, draw);
+        assert!(seen > 20, "{seen}");
+        assert_eq!(wrong, 0, "of {seen}");
+    }
 
-        let done = AtomicBool::new(false);
-        let (seen, wrong) = std::thread::scope(|scope| {
-            let watcher = scope.spawn(|| {
-                let (mut seen, mut wrong) = (0, 0);
-                let screen = unsafe { GetDC(None) };
-                while !done.load(Ordering::Relaxed) {
-                    // waits for the next frame of the screen
-                    unsafe { DwmFlush() }.unwrap();
-                    let places = (1..6).map(|i| i * SIDE / 6);
-                    let white = |at| unsafe { GetPixel(screen, at, at) } == COLORREF(0x00ff_ffff);
-                    seen += 1;
-                    wrong += u32::from(!places.into_iter().all(white));
-                }
-                unsafe { ReleaseDC(None, screen) };
-                (seen, wrong)
-            });
-            // Much more often than the screen shows a frame.
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_secs(2) {
-                draw();
-            }
-            done.store(true, Ordering::Relaxed);
-            watcher.join().unwrap()
-        });
+    /// Needs a screen, and shows a window for two seconds.
+    #[test]
+    #[ignore]
+    fn a_new_place_and_its_frame_show_together() {
+        let window = Hidden::on_screen(300);
+        let surface = EffectSurface::new(window.0.0, 96.0, &nothing()).unwrap();
+        // A white square that stays where it is, in a small frame and in a large one.
+        let large = Cell::new(false);
+        let draw = || {
+            large.set(!large.get());
+            let (place, size) = if large.get() { (0, 300) } else { (100, 100) };
+            let from = (100 - place) as f32;
+            let square = [from, from, from + 100.0, from + 100.0];
+            surface.set_place((place, place));
+            let white = |frame: &EffectFrame| fill(frame, square, 1.0);
+            surface.draw((size, size), &[], &[], white).unwrap();
+        };
+        let (seen, wrong) = not_white(|i| 100 + i * 100 / 6, draw);
         assert!(seen > 20, "{seen}");
         assert_eq!(wrong, 0, "of {seen}");
     }
