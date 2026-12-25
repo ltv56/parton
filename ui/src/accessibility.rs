@@ -11,6 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::Ui;
+use crate::layout::Control;
 
 const WINDOW: NodeId = NodeId(0);
 pub(crate) const CLICK: isize = 0;
@@ -143,17 +144,27 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
     let mut window = Node::new(Role::Window);
     window.set_transform(Affine::scale(f64::from(dpi) / 96.0));
     let mut nodes = Vec::new();
-    for (number, text, area) in ui.outline() {
-        let mut node = Node::new(Role::Button);
-        node.set_label(text);
+    for (number, control, area) in ui.outline() {
+        let mut node = match control {
+            Control::Button(button) => {
+                let mut node = Node::new(Role::Button);
+                node.set_label(button.text.as_str());
+                node.add_action(Action::Click);
+                node.add_action(Action::Focus);
+                node
+            }
+            Control::Label(label) => {
+                let mut node = Node::new(Role::Label);
+                node.set_value(label.text.as_str());
+                node
+            }
+        };
         node.set_bounds(Rect {
             x0: area.left.into(),
             y0: area.top.into(),
             x1: area.right.into(),
             y1: area.bottom.into(),
         });
-        node.add_action(Action::Click);
-        node.add_action(Action::Focus);
         nodes.push((NodeId(number as u64), node));
     }
     window.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());

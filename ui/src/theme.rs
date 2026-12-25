@@ -1,3 +1,4 @@
+use crate::Shadow;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
@@ -25,6 +26,15 @@ pub struct Color {
 pub struct Theme {
     /// Behind the controls. The app draws this itself.
     pub window: Color,
+    /// Text on the window, and text that matters less.
+    pub on_window: Color,
+    pub quiet: Color,
+    /// Behind a group on a card.
+    pub card: Color,
+    /// A thin line along the top of a card, as if light falls on it. For dark windows, where a shadow can't
+    /// be seen. See-through for none.
+    pub card_shine: Color,
+    pub card_shadows: Vec<Shadow>,
     /// An ordinary button, and what is written on it.
     pub fill: Color,
     pub on_fill: Color,
@@ -36,14 +46,18 @@ pub struct Theme {
     pub on_accent: Color,
     pub accent_hover: Color,
     pub on_accent_hover: Color,
-    /// The edge of a button. See-through for none.
+    /// Under the main button.
+    pub main_shadows: Vec<Shadow>,
+    /// The edge of a button and of a card. See-through for none.
     pub border: Color,
     /// The line around the control that the keyboard is on.
     pub focus: Color,
     pub font: String,
     pub font_size: f32,
+    pub title_size: f32,
     pub button_height: f32,
     pub button_radius: f32,
+    pub card_radius: f32,
 }
 
 impl Color {
@@ -60,6 +74,11 @@ impl Color {
             blue: (rgb & 0xFF) as f32 / 255.0,
             alpha: 1.0,
         }
+    }
+
+    /// 0 for see-through, 1 for solid.
+    pub const fn with_alpha(self, alpha: f32) -> Self {
+        Self { alpha, ..self }
     }
 
     /// From this colour at 0 to `other` at 1.
@@ -101,6 +120,22 @@ impl Theme {
     pub fn light() -> Self {
         Self {
             window: Color::rgb(0xF0EFF2),
+            on_window: Color::rgb(0x17171B),
+            quiet: Color::rgb(0x5F5E68),
+            card: Color::rgb(0xFFFFFF),
+            card_shine: Color::NONE,
+            card_shadows: vec![
+                Shadow {
+                    color: Color::NONE.with_alpha(0.06),
+                    down: 1.0,
+                    blur: 2.0,
+                },
+                Shadow {
+                    color: Color::NONE.with_alpha(0.04),
+                    down: 6.0,
+                    blur: 20.0,
+                },
+            ],
             fill: Color::rgb(0xE2E1E8),
             on_fill: Color::rgb(0x17171B),
             fill_hover: Color::rgb(0xD7D6DE),
@@ -109,6 +144,7 @@ impl Theme {
             on_accent: Color::rgb(0xFFFFFF),
             accent_hover: Color::rgb(0x2553D6),
             on_accent_hover: Color::rgb(0xFFFFFF),
+            main_shadows: glow(0x2F62F0),
             focus: Color::rgb(0x17171B),
             ..Self::dark()
         }
@@ -118,6 +154,10 @@ impl Theme {
     pub fn contrast() -> Self {
         Self {
             window: system_color(COLOR_WINDOW),
+            on_window: system_color(COLOR_WINDOWTEXT),
+            quiet: system_color(COLOR_WINDOWTEXT),
+            card: system_color(COLOR_WINDOW),
+            card_shine: Color::NONE,
             fill: system_color(COLOR_BTNFACE),
             on_fill: system_color(COLOR_BTNTEXT),
             fill_hover: system_color(COLOR_HIGHLIGHT),
@@ -126,6 +166,7 @@ impl Theme {
             on_accent: system_color(COLOR_HIGHLIGHTTEXT),
             accent_hover: system_color(COLOR_BTNFACE),
             on_accent_hover: system_color(COLOR_BTNTEXT),
+            main_shadows: Vec::new(),
             border: system_color(COLOR_BTNTEXT),
             focus: system_color(COLOR_WINDOWTEXT),
             ..Self::dark()
@@ -145,6 +186,11 @@ impl Theme {
     pub fn dark() -> Self {
         Self {
             window: Color::rgb(0x151518),
+            on_window: Color::rgb(0xF4F3F7),
+            quiet: Color::rgb(0xA3A2AC),
+            card: Color::rgb(0x202024),
+            card_shine: Color::rgb(0xFFFFFF).with_alpha(0.06),
+            card_shadows: Vec::new(),
             fill: Color::rgb(0x2E2E34),
             on_fill: Color::rgb(0xF4F3F7),
             fill_hover: Color::rgb(0x3A3A41),
@@ -153,14 +199,26 @@ impl Theme {
             on_accent: Color::rgb(0x0C0C10),
             accent_hover: Color::rgb(0x7295F8),
             on_accent_hover: Color::rgb(0x0C0C10),
+            main_shadows: glow(0x5A85F8),
             border: Color::NONE,
             focus: Color::rgb(0xF4F3F7),
             font: font(),
             font_size: 14.5,
+            title_size: 21.0,
             button_height: 36.0,
             button_radius: 11.0,
+            card_radius: 16.0,
         }
     }
+}
+
+/// As if the colour shines on the window.
+fn glow(accent: u32) -> Vec<Shadow> {
+    vec![Shadow {
+        color: Color::rgb(accent).with_alpha(0.34),
+        down: 4.0,
+        blur: 14.0,
+    }]
 }
 
 /// Windows 10 does not have the newer one.

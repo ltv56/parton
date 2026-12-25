@@ -3,18 +3,16 @@
 pub struct Button<Id> {
     pub(crate) id: Id,
     pub(crate) text: String,
-    pub(crate) at: (f32, f32),
     pub(crate) main: bool,
 }
 
 impl<Id> Button<Id> {
-    /// `id` is how the app knows it from the others, so no two may have the same. `at` is its top left corner, in units of 1/96 inch.
-    /// It gets as wide as its text needs.
-    pub fn new(id: Id, text: impl Into<String>, at: (f32, f32)) -> Self {
+    /// `id` is how the app knows it from the others, so no two may have the same. It gets as wide as its
+    /// text needs.
+    pub fn new(id: Id, text: impl Into<String>) -> Self {
         Self {
             id,
             text: text.into(),
-            at,
             main: false,
         }
     }

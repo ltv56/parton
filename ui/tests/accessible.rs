@@ -5,14 +5,14 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parton_ui::{Accessibility, Button, Theme, Ui};
+use parton_ui::{Accessibility, Button, Group, Label, Theme, Ui};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    TreeScope_Children, UIA_ButtonControlTypeId, UIA_InvokePatternId,
+    TreeScope_Children, UIA_ButtonControlTypeId, UIA_InvokePatternId, UIA_TextControlTypeId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -62,8 +62,10 @@ unsafe extern "system" fn wnd_proc(
         }
         RENAME => {
             with_app(|app| {
-                let saved = Button::new("save", "Saved", (10.0, 20.0));
-                app.ui.show([saved], Instant::now());
+                let saved = Group::row()
+                    .with(Label::new("All is safe"))
+                    .with(Button::new("save", "Saved"));
+                app.ui.show(saved, Instant::now());
             });
         }
         TAB => {
@@ -118,10 +120,10 @@ impl Window {
             )
             .unwrap();
             let mut ui = Ui::new(Theme::dark());
-            let buttons = [
-                Button::new("save", "Save", (10.0, 20.0)).main(),
-                Button::new("cancel", "Cancel", (110.0, 20.0)),
-            ];
+            let buttons = Group::row()
+                .padding(20.0)
+                .with(Button::new("save", "Save").main())
+                .with(Button::new("cancel", "Cancel"));
             ui.show(buttons, Instant::now());
             APP.set(Some(App {
                 ui,
@@ -223,7 +225,14 @@ fn a_screen_reader_hears_of_a_new_text_and_a_button_that_went_away() {
     let save = controls(&client, &window).remove(0).1;
     window.post(RENAME);
     assert!(soon(|| name(&save) == "Saved"));
-    assert_eq!(controls(&client, &window).len(), 1);
+    let found = controls(&client, &window);
+    let names: Vec<_> = found.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["All is safe", "Saved"]);
+    let label = &found[0].1;
+    unsafe {
+        assert_eq!(label.CurrentControlType(), Ok(UIA_TextControlTypeId));
+        assert!(!label.CurrentIsKeyboardFocusable().unwrap().as_bool());
+    }
 }
 
 #[test]
@@ -251,6 +260,6 @@ fn a_screen_reader_knows_where_the_buttons_are() {
     let scale =
         f64::from(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window.hwnd()) }) / 96.0;
     let at = |place: f64, units: f64| (place + units * scale).round() as i32;
-    assert_eq!((area.left, area.top), (at(100.0, 10.0), at(200.0, 20.0)));
+    assert_eq!((area.left, area.top), (at(100.0, 20.0), at(200.0, 20.0)));
     assert_eq!(area.bottom, at(200.0, 56.0));
 }
