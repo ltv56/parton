@@ -3,7 +3,7 @@ use std::process::{Command, exit};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
-use parton::{EffectSurface, Surface};
+use parton::{EffectSurface, FrameTimer, Surface};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
 };
@@ -14,7 +14,7 @@ const CHILD: &str = "PARTON_EXIT_TEST_CHILD";
 const DONE: i32 = 42;
 
 thread_local! {
-    static HELD: RefCell<Option<(Surface, EffectSurface)>> = const { RefCell::new(None) };
+    static HELD: RefCell<Option<(Surface, EffectSurface, FrameTimer)>> = const { RefCell::new(None) };
 }
 
 /// One that has drawn, so its worker threads have started.
@@ -41,7 +41,11 @@ fn effect_surface() -> EffectSurface {
 #[test]
 fn a_surface_in_a_thread_local_does_not_crash_the_exit() {
     if env::var_os(CHILD).is_some() {
-        HELD.set(Some((Surface::new(96.0).unwrap(), effect_surface())));
+        HELD.set(Some((
+            Surface::new(96.0).unwrap(),
+            effect_surface(),
+            FrameTimer::new().unwrap(),
+        )));
         exit(DONE);
     }
 
