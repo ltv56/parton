@@ -4,9 +4,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use parton::{Frame, LayeredSurface};
+use parton::{Frame, LayeredSurface, Motion};
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
@@ -46,7 +46,7 @@ const NEXT_LINE: usize = 1;
 const LINE_MS: u32 = 3000;
 const FADE: usize = 2;
 const FRAME_MS: u32 = 16;
-const FADE_SECONDS: f32 = 0.25;
+const FADE_IN: Duration = Duration::from_millis(250);
 const REDRAW: u32 = WM_APP;
 
 const LINES: [&str; 4] = [
@@ -69,7 +69,8 @@ struct App {
     /// Laying out text panics when DirectWrite fails, which ends the example.
     text: TextFormat,
     line: Cell<usize>,
-    line_since: Cell<Instant>,
+    /// From 0 to 1.
+    opacity: Cell<Motion>,
     /// Where the bar was grabbed, while it is dragged. No new frame until it is dropped: another
     /// size would move this spot away from the mouse.
     grab: Cell<Option<(i32, i32)>>,
@@ -95,20 +96,18 @@ impl App {
             // for the Chinese line, the other languages look the same
             text: TextFormat::new("Segoe UI", 18.0).with_locale("zh-CN"),
             line: Cell::new(0),
-            line_since: Cell::new(Instant::now()),
+            opacity: Cell::new(fade_in()),
             grab: Cell::new(None),
         })
     }
 
     fn next_line(&self) {
         self.line.set((self.line.get() + 1) % LINES.len());
-        self.line_since.set(Instant::now());
+        self.opacity.set(fade_in());
     }
 
-    /// Rises fast at first, then slows down.
-    fn opacity(&self) -> u8 {
-        let left = 1.0 - (self.line_since.get().elapsed().as_secs_f32() / FADE_SECONDS).min(1.0);
-        (255.0 * (1.0 - left.powi(3))) as u8
+    fn opacity(&self, now: Instant) -> u8 {
+        (255.0 * self.opacity.get().value(now)).round() as u8
     }
 
     /// Draws the current line on a bar that fits it.
@@ -128,10 +127,16 @@ impl App {
             hwnd.0,
             position,
             (size.0 as u32, size.1 as u32),
-            self.opacity(),
+            self.opacity(Instant::now()),
             |frame| draw(frame, &layout, width, height),
         )
     }
+}
+
+fn fade_in() -> Motion {
+    let mut opacity = Motion::new(0.0);
+    opacity.ease_to(1.0, FADE_IN, Instant::now());
+    opacity
 }
 
 fn draw(frame: &Frame, layout: &TextLayout, width: f32, height: f32) -> Result<()> {
@@ -256,12 +261,14 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == FADE => {
-            let opacity = app().map_or(255, |app| app.opacity());
-            if let Err(e) = LayeredSurface::set_opacity(hwnd.0, opacity) {
-                eprintln!("fading failed: {e}");
-            }
-            if opacity == 255 {
-                let _ = unsafe { KillTimer(Some(hwnd), FADE) };
+            if let Some(app) = app() {
+                let now = Instant::now();
+                if let Err(e) = LayeredSurface::set_opacity(hwnd.0, app.opacity(now)) {
+                    eprintln!("fading failed: {e}");
+                }
+                if !app.opacity.get().is_moving(now) {
+                    let _ = unsafe { KillTimer(Some(hwnd), FADE) };
+                }
             }
             LRESULT(0)
         }

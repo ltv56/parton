@@ -5,11 +5,13 @@
 #![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
 
 mod layered;
+mod motion;
 #[cfg(test)]
 mod same_pixels;
 mod surface;
 
 pub use layered::LayeredSurface;
+pub use motion::Motion;
 pub use surface::{Frame, Surface};
 
 /// Compiles the code in the README.
