@@ -1,0 +1,12 @@
+[package]
+name = "parton-shader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Compiles effects for Parton in the build script of an app"
+repository = "https://github.com/ltv56/parton"
+license = "MIT"
+publish = false
+
+[dependencies]
+windows-link = "0.101"

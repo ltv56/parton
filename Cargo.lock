@@ -3,12 +3,30 @@
 version = 4
 
 [[package]]
+name = "effect-example"
+version = "0.0.0"
+dependencies = [
+ "parton",
+ "parton-shader",
+ "windows",
+ "windows-text",
+]
+
+[[package]]
 name = "parton"
 version = "0.1.0"
 dependencies = [
+ "parton-shader",
  "windows",
  "windows-core",
  "windows-text",
+]
+
+[[package]]
+name = "parton-shader"
+version = "0.1.0"
+dependencies = [
+ "windows-link",
 ]
 
 [[package]]

@@ -90,6 +90,105 @@ fn dim(hwnd: HWND) -> Result<()> {
 cargo run --example overlay
 ```
 
+### Effects
+
+`EffectSurface` is for a window with shapes that melt together, soft shadows and glows, which moves or changes all the time. The effect is a pixel shader of your own, and the CPU runs it. A graphics driver would take about 50 MB and a quarter of a second to start. Create the window with `WS_EX_NOREDIRECTIONBITMAP`.
+
+You tell Parton where each shape can be seen, and it runs the shader only there, and only for the shapes that are near. Shadows have no edges, so they run for one point in 2x2 pixels or fewer.
+
+This suits small windows: 440 x 300 at 200% scaling with a dozen shapes takes about 4 ms for a frame and one CPU core while it moves, on a desktop computer with 16 threads. It takes nothing while it stands still. For effects that fill the screen, or that never stop, use the graphics card instead.
+
+```hlsl
+// src/glow.hlsl
+cbuffer App : register(b1) { float4 Colour; float4 Circle[8]; };
+
+float soft(float2 p, uint shapes) { return 0; }
+
+float4 effect(float2 p, uint shapes, float layer) {
+    float cover = 0;
+    EACH_SHAPE(i, shapes) {
+        cover = max(cover, .5 - (distance(p, Circle[i].xy) - Circle[i].z) / FramePixel);
+    }
+    return Colour * saturate(cover);
+}
+```
+
+The `parton-shader` crate compiles it in `build.rs`, so your app does not need the compiler. Its documentation has all that a shader can use.
+
+```rust,ignore
+fn main() {
+    parton_shader::build("src/glow.hlsl");
+}
+```
+
+```rust
+use parton::{EffectSurface, Shape};
+use windows::core::Result;
+
+/// `glow` is `include_bytes!(concat!(env!("OUT_DIR"), "/glow.effect"))`.
+fn show(hwnd: *mut std::ffi::c_void, dpi: f32, glow: &[u8]) -> Result<EffectSurface> {
+    let surface = EffectSurface::new(hwnd, dpi, glow)?;
+    let (x, y, radius) = (60.0, 40.0, 24.0);
+    let params = [[0.2, 0.5, 1.0, 1.0], [x, y, radius, 0.0]];
+    let circle = Shape { left: x, right: x, top: y, bottom: y, reach: radius, soft_reach: None };
+    // the last part draws text and icons over the effect with Direct2D
+    surface.draw((240, 160), &params, &[circle], |_frame| Ok(()))?;
+    Ok(surface)
+}
+```
+
+`FrameTimer` tells when to draw the next frame while something moves. It is a handle to wait for next to your messages, so there is no thread, and nothing runs when all stands still.
+
+[examples/effect](examples/effect) is a bar with drops that melt into it. Its shadow and its drops let the mouse through:
+
+```sh
+cargo run --release -p effect-example
+```
+
+### Motion
+
+`Motion` moves a number to a target over time: an opacity, a position, a size. It has no timer and draws nothing. Ask it for the value of each frame, and stop the timer when it no longer moves.
+
+```rust
+use parton::{LayeredSurface, Motion, animations_enabled};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HWND;
+use windows::core::Result;
+
+/// Starts to fade a bar in or out. It can come in the middle of another fade.
+fn fade(opacity: &mut Motion, target: f32) {
+    let duration = Duration::from_millis(if animations_enabled() { 250 } else { 0 });
+    opacity.spring_to(target, duration, Instant::now());
+}
+
+/// Call this for the timer. Returns whether the timer is still needed.
+fn next_frame(opacity: &Motion, hwnd: HWND) -> Result<bool> {
+    let now = Instant::now();
+    LayeredSurface::set_opacity(hwnd.0, (255.0 * opacity.value(now)).round() as u8)?;
+    Ok(opacity.is_moving(now))
+}
+```
+
+`ease_to` starts at full speed and slows down, which suits something that appears. `spring_to` starts from the speed it already has, which suits a target that can change halfway, such as the hover of a button.
+
+`swing_to` takes a spring of your own, which can swing past the target, and `kick` pushes a number away from where it is:
+
+```rust
+use parton::{Motion, Spring};
+use std::time::Instant;
+
+/// Less damping swings longer.
+const LOOSE: Spring = Spring { stiffness: 430.0, damping: 8.5 };
+
+fn drop_file(size: &mut Motion, push: &mut Motion, now: Instant) {
+    size.swing_to(48.0, LOOSE, now);
+    // in units per second; it wobbles and comes back
+    push.kick(-260.0, LOOSE, now);
+}
+```
+
+`LOOSE.faster(1.4)` takes the same way in less time.
+
 ### Text
 
 Parton has no text code of its own. Use [windows-text](https://crates.io/crates/windows-text) from Microsoft to lay out and measure text, and draw the layout on the frame:

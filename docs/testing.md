@@ -30,8 +30,33 @@ cargo run --example overlay
 
 - It appears over other windows, and the window you were typing in keeps the focus.
 - The line changes every few seconds and fades in.
+- It gets fainter while you drag it, also when you grab it in the middle of a fade.
+- With "Animation effects" off in the settings of Windows (Accessibility, Visual effects), nothing fades.
 - A click on a corner, outside the round shape, reaches the window below.
 - Drag it to a monitor with another scaling. After you let go it has the new size, with its centre in the same place.
+- Right-click it. It closes, the terminal shows no error, and the exit code is 0.
+
+## The effect
+
+These read the screen and its clock, so the desktop must be unlocked. The second needs Windows 11:
+
+```sh
+cargo test --test effect -- --ignored
+cargo test --lib -- --ignored
+```
+
+```sh
+cargo run --release -p effect-example
+```
+
+- A bar appears at the bottom of the main screen, with a soft shadow, and the window you were typing in keeps the focus.
+- Move the mouse over the bar. A knob comes up, swings a little, follows the mouse and melts into the bar.
+- Click it a few times, fast. The knob dips, and drops fly up, melt together where they meet, and fall back. Nothing flickers.
+- A click right above the bar, or on its shadow, reaches the window below. So does a click on a drop.
+- Leave it alone. The process takes no CPU time.
+- Change the scaling in the settings of Windows. The bar gets the new size, and its edges and text stay sharp.
+- With "Animation effects" off, the knob jumps and there are no drops.
+- Lock the screen and unlock it while drops are flying. The bar is still there.
 - Right-click it. It closes, the terminal shows no error, and the exit code is 0.
 
 ## Memory
