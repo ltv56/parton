@@ -238,6 +238,8 @@ It panics instead of returning errors: on a negative width, so clamp the width o
 
 Parton opens no network connection, reads and writes no files, and keeps no user data. It calls Windows directly, which needs `unsafe` code, and every such block says why it is safe. Give `EffectSurface` only effects from your own build, never a file from somebody else: a shader is a program, and a bad one can keep the CPU busy without end.
 
+Found a hole? [SECURITY.md](SECURITY.md) says how to report it in private.
+
 ## Development
 
 Windows only, with Rust 1.85 or newer, and 1.87 for `parton-ui`. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks that CI runs and the rules for the code, [docs/testing.md](docs/testing.md) what to try by hand, and [CHANGELOG.md](CHANGELOG.md) what changed.
