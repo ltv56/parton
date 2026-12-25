@@ -109,6 +109,36 @@ fn a_shadow_is_soft_and_without_seams() {
 }
 
 #[test]
+fn only_the_main_button_has_a_shadow() {
+    let shadow = Shadow {
+        color: Color::rgb(0xFF0000).with_alpha(0.5),
+        down: 4.0,
+        blur: 8.0,
+    };
+    let glow = Theme {
+        main_shadows: vec![shadow],
+        ..theme(Vec::new())
+    };
+    let row = Group::row().padding(40.0).gap(60.0);
+    let row = row
+        .with(Button::new(1, "Lưu").main())
+        .with(Button::new(2, "Đóng"));
+    let ui = shown(row, glow);
+    let bitmap = picture(&ui, 1.0);
+    let below = |id| {
+        let area = ui.area(&id).unwrap();
+        bitmap.pixel(((area.left + area.right) / 2.0) as u32, area.bottom as u32)
+    };
+    let [_, red, green, blue] = below(1).to_be_bytes();
+    assert!(
+        red == 0xFF && green < 0xB0 && green == blue,
+        "{:X}",
+        below(1)
+    );
+    assert_eq!(below(2), WHITE);
+}
+
+#[test]
 fn strange_values_in_a_theme_do_no_harm() {
     for value in [f32::NAN, f32::INFINITY, -5.0, 1e30] {
         let shadow = Shadow {

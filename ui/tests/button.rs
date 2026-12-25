@@ -15,6 +15,14 @@ const WINDOW: u32 = 0x151518;
 const FILL: u32 = 0x2E2E34;
 const ACCENT: u32 = 0x5A85F8;
 
+/// Without shadows, so all around a button is the colour of the window.
+fn dark() -> Theme {
+    Theme {
+        main_shadows: Vec::new(),
+        ..Theme::dark()
+    }
+}
+
 fn clear(frame: &Frame) {
     let part = |shift: u32| ((WINDOW >> shift) & 0xFF) as f32 / 255.0;
     let color = D2D1_COLOR_F {
@@ -53,7 +61,7 @@ fn columns(
 
 #[test]
 fn a_button_is_round_and_as_wide_as_its_text() {
-    let (mut ui, now) = (Ui::new(Theme::dark()), Instant::now());
+    let (mut ui, now) = (Ui::new(dark()), Instant::now());
     for scale in [1.0, 1.5, 2.0] {
         let at = |units: f32| (units * scale) as u32;
         let mut widths = Vec::new();
@@ -89,7 +97,7 @@ fn two() -> Group<u32> {
 
 /// The buttons of [`two`], and a point on the left side of each.
 fn shown(now: Instant) -> (Ui<u32>, (f32, f32), (f32, f32)) {
-    let mut ui = Ui::new(Theme::dark());
+    let mut ui = Ui::new(dark());
     ui.set_size((240.0, 80.0), now);
     ui.show(two(), now);
     let side = |id| ui.area(&id).map(|area| (area.left + 4.0, 38.0)).unwrap();
@@ -221,7 +229,7 @@ fn focus_lines(ui: &Ui<u32>, now: Instant) -> (bool, bool) {
 
 #[test]
 fn tab_goes_around_and_shows_where_it_is() {
-    let (mut ui, now) = (Ui::new(Theme::dark()), Instant::now());
+    let (mut ui, now) = (Ui::new(dark()), Instant::now());
     ui.focus_next(false);
     assert_eq!(ui.press_focused(now), None);
     ui.show(two(), now);
@@ -236,7 +244,7 @@ fn tab_goes_around_and_shows_where_it_is() {
     ui.focus_next(true);
     assert_eq!(focus_lines(&ui, now), (false, true));
 
-    let mut ui = Ui::new(Theme::dark());
+    let mut ui = Ui::new(dark());
     ui.show(two(), now);
     ui.focus_next(true);
     assert_eq!(ui.press_focused(now), Some(2));
@@ -293,14 +301,14 @@ fn another_theme_changes_the_colors_and_keeps_the_rest() {
     let (mut ui, ..) = shown(now);
     ui.focus_next(false);
     picture(&ui, 1.0, now);
-    ui.set_theme(Theme::dark(), now);
+    ui.set_theme(dark(), now);
     assert!(!ui.needs_frame());
 
     let pink = Theme {
         accent: Color::rgb(0xFF80C0),
         border: Color::rgb(0xFFFFFF),
         button_height: 50.0,
-        ..Theme::dark()
+        ..dark()
     };
     ui.set_theme(pink, now);
     assert!(ui.needs_frame());
@@ -314,7 +322,7 @@ fn another_theme_changes_the_colors_and_keeps_the_rest() {
 
 #[test]
 fn a_screen_reader_can_click_and_move_the_focus() {
-    let (mut ui, now) = (Ui::new(Theme::dark()), Instant::now());
+    let (mut ui, now) = (Ui::new(dark()), Instant::now());
     let (click, focus) = (0, 1);
     ui.show(two(), now);
     assert_eq!(ui.asked(2, click, now), Some(2));

@@ -359,6 +359,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             match &shown.control {
                 Control::Button(button) => {
                     let focused = self.focus_shown && self.focus.as_ref() == Some(&button.id);
+                    if button.main {
+                        let shape = sharp(shown.area, target);
+                        for shadow in &self.theme.main_shadows {
+                            let radius = self.theme.button_radius;
+                            self.shadows.draw(target, shape, radius, *shadow)?;
+                        }
+                    }
                     shown.draw_button(button, target, &self.theme, focused, now)?;
                 }
                 Control::Label(label) => shown.draw_label(label, target, &self.theme)?,

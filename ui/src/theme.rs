@@ -46,6 +46,8 @@ pub struct Theme {
     pub on_accent: Color,
     pub accent_hover: Color,
     pub on_accent_hover: Color,
+    /// Under the main button.
+    pub main_shadows: Vec<Shadow>,
     /// The edge of a button and of a card. See-through for none.
     pub border: Color,
     /// The line around the control that the keyboard is on.
@@ -142,6 +144,7 @@ impl Theme {
             on_accent: Color::rgb(0xFFFFFF),
             accent_hover: Color::rgb(0x2553D6),
             on_accent_hover: Color::rgb(0xFFFFFF),
+            main_shadows: glow(0x2F62F0),
             focus: Color::rgb(0x17171B),
             ..Self::dark()
         }
@@ -163,6 +166,7 @@ impl Theme {
             on_accent: system_color(COLOR_HIGHLIGHTTEXT),
             accent_hover: system_color(COLOR_BTNFACE),
             on_accent_hover: system_color(COLOR_BTNTEXT),
+            main_shadows: Vec::new(),
             border: system_color(COLOR_BTNTEXT),
             focus: system_color(COLOR_WINDOWTEXT),
             ..Self::dark()
@@ -195,6 +199,7 @@ impl Theme {
             on_accent: Color::rgb(0x0C0C10),
             accent_hover: Color::rgb(0x7295F8),
             on_accent_hover: Color::rgb(0x0C0C10),
+            main_shadows: glow(0x5A85F8),
             border: Color::NONE,
             focus: Color::rgb(0xF4F3F7),
             font: font(),
@@ -205,6 +210,15 @@ impl Theme {
             card_radius: 16.0,
         }
     }
+}
+
+/// As if the colour shines on the window.
+fn glow(accent: u32) -> Vec<Shadow> {
+    vec![Shadow {
+        color: Color::rgb(accent).with_alpha(0.34),
+        down: 4.0,
+        blur: 14.0,
+    }]
 }
 
 /// Windows 10 does not have the newer one.
