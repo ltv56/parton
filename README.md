@@ -139,6 +139,8 @@ fn show(hwnd: *mut std::ffi::c_void, dpi: f32, glow: &[u8]) -> Result<EffectSurf
 
 `FrameTimer` tells when to draw the next frame while something moves. It is a handle to wait for next to your messages, so there is no thread, and nothing runs when all stands still.
 
+A test of your app can check a frame without a window on the screen. Inside the last part of `draw`, copy the picture that `GetTarget` gives and read the pixels. Call `Flush` first, or the copy has the effect but not your text. The test in [the effect example](examples/effect/src/main.rs) does this.
+
 [examples/effect](examples/effect) is a bar with drops that melt into it. Its shadow and its drops let the mouse through:
 
 ```sh
