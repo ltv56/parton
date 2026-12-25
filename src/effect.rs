@@ -229,6 +229,7 @@ impl EffectSurface {
             devices.timer.wait_until(on_screen)?;
         }
         let (canvas, painted) = devices.paint(scene, paint)?;
+        devices.finish_drawing()?;
         // SAFETY: no input. A status such as "the window is covered" is no error.
         unsafe { canvas.chain.Present(0, DXGI_PRESENT(0)) }.ok()?;
         devices.show(&canvas.chain, scene.place)?;
@@ -315,7 +316,6 @@ impl Devices {
     fn show(&self, chain: &IDXGISwapChain1, place: (i32, i32)) -> Result<()> {
         let next = (chain.clone(), place);
         if self.shown.borrow().as_ref() != Some(&next) {
-            self.finish_drawing()?;
             // SAFETY: the visual keeps the chain alive.
             unsafe {
                 self.visual.SetContent(chain)?;
@@ -328,8 +328,9 @@ impl Devices {
         Ok(())
     }
 
-    /// Direct3D draws on other threads. Windows waits for that before it goes on to the next picture of a
-    /// chain, but it shows a new chain right away, ready or not.
+    /// Direct3D draws on other threads. A frame that is not ready in time misses the screen. The one before
+    /// it stays there then, and that is the picture the next frame is drawn into. And a new chain shows
+    /// right away, ready or not.
     fn finish_drawing(&self) -> Result<()> {
         // SAFETY: no pointers, and the event is open until the wait is over. A drawing that takes a
         // second is stuck, and then the event stays open, since it can still be set.
@@ -1167,9 +1168,23 @@ mod tests {
         );
     }
 
-    /// Draws for two seconds, much more often than the screen shows a frame. Returns how many frames of
-    /// the screen were looked at, and in how many one of five places on the diagonal was not white.
     fn not_white(place: impl Fn(i32) -> i32 + Sync, draw: impl Fn()) -> (u32, u32) {
+        let white = |colours: &[COLORREF]| colours.iter().all(|colour| colour.0 == 0x00ff_ffff);
+        watch(place, |colours| !white(colours), draw)
+    }
+
+    fn mixed_colours(place: impl Fn(i32) -> i32 + Sync, draw: impl Fn()) -> (u32, u32) {
+        let mixed = |colours: &[COLORREF]| colours.iter().any(|colour| *colour != colours[0]);
+        watch(place, mixed, draw)
+    }
+
+    /// Draws for two seconds, much more often than the screen shows a frame. Returns how many frames of
+    /// the screen were looked at, and how many were `wrong`, by the colours of five places on the diagonal.
+    fn watch(
+        place: impl Fn(i32) -> i32 + Sync,
+        wrong_colours: impl Fn(&[COLORREF]) -> bool + Sync,
+        draw: impl Fn(),
+    ) -> (u32, u32) {
         draw();
         std::thread::sleep(Duration::from_millis(200));
         let done = AtomicBool::new(false);
@@ -1189,9 +1204,9 @@ mod tests {
                     // waits for the next frame of the screen
                     unsafe { DwmFlush() }.unwrap();
                     unsafe { BitBlt(copy, 0, 0, side, side, Some(screen), 0, 0, SRCCOPY) }.unwrap();
-                    let white = |at| unsafe { GetPixel(copy, at, at) } == COLORREF(0x00ff_ffff);
+                    let colour = |i| unsafe { GetPixel(copy, place(i), place(i)) };
                     seen += 1;
-                    wrong += u32::from(!(1..6).map(&place).all(white));
+                    wrong += u32::from(wrong_colours(&[1, 2, 3, 4, 5].map(colour)));
                 }
                 unsafe {
                     let _ = DeleteDC(copy);
@@ -1228,6 +1243,35 @@ mod tests {
         let (seen, wrong) = not_white(|i| i * SIDE / 6, draw);
         assert!(seen > 20, "{seen}");
         assert_eq!(wrong, 0, "of {seen}");
+    }
+
+    /// Needs a screen, and shows a window for two seconds.
+    #[test]
+    #[ignore]
+    fn a_slow_effect_is_not_shown_before_it_is_done() {
+        const SIDE: i32 = 300;
+        let window = Hidden::on_screen(SIDE);
+        // White and black in turn, so two colours at once are a frame that is not ready.
+        let slow = "cbuffer Turn : register(b1) { float White; float Loops; };
+            float4 effect(float2 p, uint shapes, float layer) {
+                float x = p.x;
+                for (int i = 0; i < int(Loops); i++) x = sin(x + p.y);
+                return float4(White.xxx + x * 1e-9, 1);
+            }";
+        let surface = EffectSurface::new(window.0.0, 96.0, &compile(slow)).unwrap();
+        let size = (SIDE as u32, SIDE as u32);
+        let turn = Cell::new(0);
+        let draw = || {
+            turn.set(turn.get() + 1);
+            // Around as long as the screen shows a frame, on the PC this was written on. That is when
+            // a frame just misses the screen, and the one before it stays there while the next begins.
+            let loops = 40 + turn.get() % 16 * 4;
+            let white = [[(turn.get() % 2) as f32, loops as f32, 0.0, 0.0]];
+            surface.draw(size, &white, &EVERYWHERE, |_| Ok(())).unwrap();
+        };
+        let (seen, mixed) = mixed_colours(|i| i * SIDE / 6, draw);
+        assert!(seen > 20, "{seen}");
+        assert_eq!(mixed, 0, "of {seen}");
     }
 
     /// Needs a screen, and shows a window for two seconds.
