@@ -8,6 +8,7 @@ mod accessibility;
 mod button;
 mod label;
 mod layout;
+mod shadow;
 mod theme;
 mod ui;
 
@@ -15,5 +16,6 @@ pub use accessibility::{Accessibility, Answer, Events};
 pub use button::Button;
 pub use label::Label;
 pub use layout::{Area, Group, Item};
+pub use shadow::Shadow;
 pub use theme::{Color, Theme};
 pub use ui::Ui;

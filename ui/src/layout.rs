@@ -29,15 +29,29 @@ pub(crate) enum Control<Id> {
 pub struct Group<Id> {
     direction: FlexDirection,
     gap: f32,
-    padding: f32,
+    padding: Option<f32>,
+    card: bool,
     fill: bool,
     items: Vec<Item<Id>>,
 }
 
 /// The places of all controls. A control is known by its number, counted from 0 in the order of the app.
 pub(crate) struct Layout {
-    tree: TaffyTree<usize>,
+    tree: TaffyTree<Kind>,
     window: NodeId,
+}
+
+/// What the app wants to know the place of.
+enum Kind {
+    Control(usize),
+    Card,
+}
+
+#[derive(Default)]
+pub(crate) struct Places {
+    pub(crate) controls: Vec<Area>,
+    /// One that is on another comes after it.
+    pub(crate) cards: Vec<Area>,
 }
 
 impl Area {
@@ -61,7 +75,8 @@ impl<Id> Group<Id> {
         Self {
             direction,
             gap: 8.0,
-            padding: 0.0,
+            padding: None,
+            card: false,
             fill: false,
             items: Vec::new(),
         }
@@ -78,9 +93,15 @@ impl<Id> Group<Id> {
         self
     }
 
-    /// The space around all items. There is none when you don't say.
+    /// The space around all items. When you don't say, it is 16 on a card, and else there is none.
     pub fn padding(mut self, padding: f32) -> Self {
-        self.padding = padding;
+        self.padding = Some(padding);
+        self
+    }
+
+    /// Puts them on a card, which stands out from the window.
+    pub fn card(mut self) -> Self {
+        self.card = true;
         self
     }
 
@@ -100,7 +121,7 @@ impl<Id> Group<Id> {
                 AlignItems::STRETCH
             },
             gap: length(self.gap),
-            padding: length(self.padding),
+            padding: length(self.padding.unwrap_or(if self.card { 16.0 } else { 0.0 })),
             ..room(self.fill)
         }
     }
@@ -142,11 +163,11 @@ impl Layout {
         &mut self,
         (width, height): (f32, f32),
         mut measure: impl FnMut(usize, f32) -> (f32, f32),
-    ) -> Vec<Area> {
+    ) -> Places {
         let mut style = self.tree.style(self.window).expect(OURS).clone();
         style.size = Size::from_lengths(width, height);
         self.tree.set_style(self.window, style).expect(OURS);
-        let measure = |input: LayoutInput, _, control: Option<&mut usize>, _: &Style| {
+        let measure = |input: LayoutInput, _, kind: Option<&mut Kind>, _: &Style| {
             let room = input.known_dimensions.width.unwrap_or_else(|| {
                 let room = input.available_space.width;
                 room.into_option().unwrap_or(match room {
@@ -154,7 +175,10 @@ impl Layout {
                     _ => f32::INFINITY,
                 })
             });
-            let (width, height) = control.map_or((0.0, 0.0), |at| measure(*at, room));
+            let (width, height) = match kind {
+                Some(Kind::Control(at)) => measure(*at, room),
+                _ => (0.0, 0.0),
+            };
             LayoutOutput::from_outer_size(Size {
                 width: input.known_dimensions.width.unwrap_or(width),
                 height: input.known_dimensions.height.unwrap_or(height),
@@ -165,7 +189,7 @@ impl Layout {
             .tree
             .compute_layout_with_measure(self.window, space, measure);
         done.expect(OURS);
-        let mut places = Vec::new();
+        let mut places = Places::default();
         self.collect(self.window, (0.0, 0.0), &mut places);
         places
     }
@@ -180,16 +204,19 @@ impl Layout {
     }
 
     /// Goes through the tree in the same order as [`node`].
-    fn collect(&self, node: NodeId, (left, top): (f32, f32), places: &mut Vec<Area>) {
+    fn collect(&self, node: NodeId, (left, top): (f32, f32), places: &mut Places) {
         let layout = self.tree.layout(node).expect(OURS);
         let (left, top) = (left + layout.location.x, top + layout.location.y);
-        if self.tree.get_node_context(node).is_some() {
-            places.push(Area {
-                left,
-                top,
-                right: left + layout.size.width,
-                bottom: top + layout.size.height,
-            });
+        let area = Area {
+            left,
+            top,
+            right: left + layout.size.width,
+            bottom: top + layout.size.height,
+        };
+        match self.tree.get_node_context(node) {
+            Some(Kind::Control(_)) => places.controls.push(area),
+            Some(Kind::Card) => places.cards.push(area),
+            None => {}
         }
         for child in self.tree.children(node).expect(OURS) {
             self.collect(child, (left, top), places);
@@ -212,7 +239,7 @@ fn room(fill: bool) -> Style {
 const OURS: &str = "the node is from this tree";
 
 fn node<Id>(
-    tree: &mut TaffyTree<usize>,
+    tree: &mut TaffyTree<Kind>,
     item: Item<Id>,
     in_column: bool,
     controls: &mut Vec<Control<Id>>,
@@ -228,7 +255,7 @@ fn node<Id>(
                 Control::Label(label) => room(label.fill),
             };
             controls.push(control);
-            tree.new_leaf_with_context(style, controls.len() - 1)
+            tree.new_leaf_with_context(style, Kind::Control(controls.len() - 1))
         }
         What::Group(group) => {
             let style = group.style();
@@ -237,7 +264,12 @@ fn node<Id>(
             let items: Vec<_> = items
                 .map(|item| node(tree, item, column, controls))
                 .collect();
-            tree.new_with_children(style, &items)
+            let made = tree.new_with_children(style, &items);
+            if group.card {
+                let made = made.as_ref().expect(OURS);
+                tree.set_node_context(*made, Some(Kind::Card)).expect(OURS);
+            }
+            made
         }
     };
     made.expect(OURS)

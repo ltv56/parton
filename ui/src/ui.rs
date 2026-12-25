@@ -6,6 +6,7 @@ use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT, ID2D1DCRenderTarget,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
@@ -13,6 +14,7 @@ use windows_text::{FontWeight, TextFormat, TextLayout, Trimming, WordWrapping};
 
 use crate::accessibility::{CLICK, FOCUS};
 use crate::layout::{Control, Layout};
+use crate::shadow::{Shadows, scale};
 use crate::{Area, Button, Item, Label, Theme};
 
 const SIDE: f32 = 15.0;
@@ -47,6 +49,8 @@ pub struct Ui<Id> {
     layout: Option<Layout>,
     /// The size of the window.
     size: (f32, f32),
+    cards: Vec<Area>,
+    shadows: Shadows,
     shown: Vec<Shown<Id>>,
     /// None when it is not over the window.
     mouse: Option<(f32, f32)>,
@@ -90,6 +94,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             theme,
             layout: None,
             size: (0.0, 0.0),
+            cards: Vec::new(),
+            shadows: Shadows::default(),
             shown: Vec::new(),
             mouse: None,
             held: None,
@@ -142,13 +148,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         };
         let (shown, theme) = (&mut self.shown, &self.theme);
         let places = layout.places(self.size, |at, room| shown[at].measure(room, theme));
-        for (shown, area) in self.shown.iter_mut().zip(places) {
+        for (shown, area) in self.shown.iter_mut().zip(places.controls) {
             shown.area = area;
             // It may have been asked about another width last.
             if let Control::Label(_) = shown.control {
                 shown.text.set_max_size(area.right - area.left, ONE_LINE);
             }
         }
+        self.cards = places.cards;
         self.changed();
         self.follow_mouse(now);
     }
@@ -345,6 +352,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// behind them.
     pub fn draw(&self, frame: &Frame, now: Instant) -> Result<()> {
         let target: &ID2D1DCRenderTarget = frame.as_interface();
+        for card in &self.cards {
+            self.draw_card(*card, target)?;
+        }
         for shown in &self.shown {
             match &shown.control {
                 Control::Button(button) => {
@@ -356,6 +366,34 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         }
         let moving = self.shown.iter().any(|shown| shown.look.is_moving(now));
         self.needs_frame.set(moving);
+        Ok(())
+    }
+
+    fn draw_card(&self, area: Area, target: &ID2D1DCRenderTarget) -> Result<()> {
+        let theme = &self.theme;
+        let shape = D2D1_ROUNDED_RECT {
+            rect: sharp(area, target),
+            radiusX: theme.card_radius,
+            radiusY: theme.card_radius,
+        };
+        for shadow in &theme.card_shadows {
+            let radius = theme.card_radius;
+            self.shadows.draw(target, shape.rect, radius, *shadow)?;
+        }
+        // SAFETY: the shapes and the colours outlive the calls, and the frame is open.
+        unsafe {
+            let brush = target.CreateSolidColorBrush(&theme.card.d2d(), None)?;
+            target.FillRoundedRectangle(&shape, &brush);
+            if theme.card_shine.alpha > 0.0 {
+                brush.SetColor(&theme.card_shine.d2d());
+                target.FillRoundedRectangle(&shape, &brush);
+                brush.SetColor(&theme.card.d2d());
+                let mut below = shape;
+                below.rect.top += 1.0;
+                target.FillRoundedRectangle(&below, &brush);
+            }
+            draw_border(&shape, theme, &brush, target);
+        }
         Ok(())
     }
 }
@@ -492,11 +530,7 @@ impl<Id> Shown<Id> {
             target.SetTransform(&(Matrix3x2::scale_around(size, size, middle) * before));
             let brush = target.CreateSolidColorBrush(&fill.d2d(), None)?;
             target.FillRoundedRectangle(&shape, &brush);
-            if theme.border.alpha > 0.0 {
-                brush.SetColor(&theme.border.d2d());
-                let edge = grown(&shape, -BORDER / 2.0);
-                target.DrawRoundedRectangle(&edge, &brush, BORDER, None);
-            }
+            draw_border(&shape, theme, &brush, target);
             brush.SetColor(&ink.d2d());
             target.DrawTextLayout(
                 from,
@@ -543,16 +577,30 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
 
 /// Moves the edges to the nearest pixels, or a straight edge would be blurred.
 fn sharp(area: Area, target: &ID2D1DCRenderTarget) -> D2D_RECT_F {
-    let (mut dpi, mut same) = (96.0, 96.0);
-    // SAFETY: both places outlive the call.
-    unsafe { target.GetDpi(&mut dpi, &mut same) };
-    let scale = dpi / 96.0;
+    let scale = scale(target);
     let edge = |place: f32| (place * scale).round() / scale;
     D2D_RECT_F {
         left: edge(area.left),
         top: edge(area.top),
         right: edge(area.right),
         bottom: edge(area.bottom),
+    }
+}
+
+/// On the inside of the shape.
+fn draw_border(
+    shape: &D2D1_ROUNDED_RECT,
+    theme: &Theme,
+    brush: &ID2D1SolidColorBrush,
+    target: &ID2D1DCRenderTarget,
+) {
+    if theme.border.alpha > 0.0 {
+        let edge = grown(shape, -BORDER / 2.0);
+        // SAFETY: the shape and the colour outlive the calls, and the frame is open.
+        unsafe {
+            brush.SetColor(&theme.border.d2d());
+            target.DrawRoundedRectangle(&edge, brush, BORDER, None);
+        }
     }
 }
 

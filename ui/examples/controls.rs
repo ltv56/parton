@@ -84,6 +84,7 @@ impl App {
             .with(Label::new("Look"))
             .with(Label::new("Light or dark, as you chose it in the settings of Windows").quiet());
         let look = Group::row()
+            .card()
             .gap(24.0)
             .with(look)
             .with(Button::new(Id::Swap, "Swap"));

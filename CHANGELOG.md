@@ -17,5 +17,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   and the keyboard, in light, dark, and the contrast themes of Windows, and
   screen readers can use it. `Group` puts controls in
   rows and columns, and a `Label` next to a button goes on in the next line, or
-  ends in "…", so the button stays whole.
+  ends in "…", so the button stays whole. A `Group` can be
+  on a card with a soft shadow.
 - Four examples: an ordinary window, an overlay, an effect, and controls.
