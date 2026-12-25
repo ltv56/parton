@@ -24,4 +24,4 @@ pub use picker::Picker;
 pub use shadow::Shadow;
 pub use switch::Switch;
 pub use theme::{Color, Theme};
-pub use ui::Ui;
+pub use ui::{Key, Ui};

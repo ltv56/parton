@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Surface};
-use parton_ui::{Button, Checkbox, Color, Group, Item, Picker, Shadow, Switch, Theme, Ui};
+use parton_ui::{Button, Checkbox, Color, Group, Item, Key, Picker, Shadow, Switch, Theme, Ui};
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 
 #[path = "../../tests/bitmap/mod.rs"]
@@ -106,7 +106,7 @@ fn the_keyboard_keeps_its_place() {
         ui.mouse_up(at, now);
         show(&mut ui, false, now);
         assert_eq!(ui.press_focused(now), None);
-        assert_eq!(ui.choose_next(false), None);
+        assert_eq!(ui.key(Key::Right), None);
         show(&mut ui, true, now);
         assert_eq!(ui.press_focused(now), Some(id));
         show(&mut ui, false, now);

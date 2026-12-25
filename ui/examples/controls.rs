@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
-use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Picker, Switch, Theme, Ui};
+use parton_ui::{Accessibility, Button, Checkbox, Group, Key, Label, Picker, Switch, Theme, Ui};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -231,9 +231,14 @@ fn key(hwnd: HWND, key: VIRTUAL_KEY, repeated: bool) -> bool {
                 clicked(hwnd, id);
             }
         }
-        VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => {
-            let back = key == VK_LEFT || key == VK_UP;
-            if let Some(id) = with_app(|app| app.ui.choose_next(back)).flatten() {
+        VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN => {
+            let key = match key {
+                VK_LEFT => Key::Left,
+                VK_RIGHT => Key::Right,
+                VK_UP => Key::Up,
+                _ => Key::Down,
+            };
+            if let Some(id) = with_app(|app| app.ui.key(key)).flatten() {
                 clicked(hwnd, id);
             }
         }

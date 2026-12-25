@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Surface, animations_enabled};
-use parton_ui::{Button, Color, Group, Picker, Theme, Ui};
+use parton_ui::{Button, Color, Group, Key, Picker, Theme, Ui};
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 
 #[path = "../../tests/bitmap/mod.rs"]
@@ -148,22 +148,25 @@ fn the_pill_moves_over_and_stays_inside() {
 fn tab_stops_once_and_the_arrows_choose() {
     let now = Instant::now();
     let mut ui = shown(2, now);
-    assert_eq!(ui.choose_next(false), None);
+    assert_eq!(ui.key(Key::Right), None);
     let tab = |ui: &mut Ui<u32>, back| {
         ui.focus_next(back);
         ui.press_focused(now)
     };
     assert_eq!(tab(&mut ui, false), Some(10));
-    assert_eq!(ui.choose_next(false), None);
+    assert_eq!(ui.key(Key::Right), None);
     assert_eq!(tab(&mut ui, false), Some(2));
     assert_eq!(tab(&mut ui, false), Some(20));
     assert_eq!(tab(&mut ui, true), Some(2));
 
-    assert_eq!(ui.choose_next(false), Some(3));
+    assert_eq!(ui.key(Key::Right), Some(3));
     assert!(ui.needs_frame());
     show(&mut ui, 3, now);
-    assert_eq!(ui.choose_next(false), None);
-    assert_eq!(ui.choose_next(true), Some(2));
+    assert_eq!(ui.key(Key::Right), None);
+    assert_eq!(ui.key(Key::Down), None);
+    assert_eq!(ui.key(Key::Left), Some(2));
+    assert_eq!(ui.key(Key::Up), Some(1));
+    assert_eq!(ui.key(Key::Down), Some(2));
     // The app did not want that. Tab goes on from there anyway.
     assert_eq!(tab(&mut ui, false), Some(20));
     assert_eq!(tab(&mut ui, true), Some(3));
@@ -196,7 +199,7 @@ fn one_or_no_choice_is_fine_too() {
     assert_eq!(ui.press_focused(now), None);
     ui.show(Picker::new("Một", 1).choice(1, "Chỉ một"), now);
     ui.focus_next(false);
-    assert_eq!(ui.choose_next(false), None);
+    assert_eq!(ui.key(Key::Right), None);
     assert_eq!(pill(&ui, now), under(&ui, 1));
 }
 

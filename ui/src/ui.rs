@@ -74,6 +74,15 @@ pub struct Ui<Id> {
     next: usize,
 }
 
+/// A key that some controls use, see [`Ui::key`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 /// A control with its place.
 struct Shown<Id> {
     control: Control<Id>,
@@ -343,13 +352,17 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.set_focus(next, true);
     }
 
-    /// For the left and up key, `back`, and the right and down key. When the keyboard is on a
-    /// [`Picker`](crate::Picker), it returns the choice next to it, as if that was clicked. It returns None at
-    /// the ends and everywhere else, so the app can use these keys for something else there.
-    pub fn choose_next(&mut self, back: bool) -> Option<Id> {
+    /// For the other keys that controls use, in `WM_KEYDOWN`.
+    ///
+    /// On a [`Picker`](crate::Picker) it goes to another choice, and returns that one as if it was clicked. It
+    /// returns None at the ends and everywhere else, so the app can use the key for something else there.
+    pub fn key(&mut self, key: Key) -> Option<Id> {
         let at = self.focus_at()?;
         let choices = self.track_of(at)?.choices.clone();
-        let next = if back { at.checked_sub(1)? } else { at + 1 };
+        let next = match key {
+            Key::Left | Key::Up => at.checked_sub(1)?,
+            Key::Right | Key::Down => at + 1,
+        };
         if !choices.contains(&next) || !self.shown[next].control.is_enabled() {
             return None;
         }
