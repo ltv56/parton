@@ -7,9 +7,10 @@ use std::sync::Once;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect, GetDC, GetTextMetricsW, HBRUSH,
-    HDC, HFONT, InvalidateRect, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject, SetBkColor,
-    SetTextColor, TEXTMETRICW,
+    CreateSolidBrush, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject,
+    DrawTextW, EndPaint, FillRect, GetDC, GetTextMetricsW, HBRUSH, HDC, HFONT, InvalidateRect,
+    PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    TEXTMETRICW, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::EM_SETMARGINS;
@@ -68,7 +69,7 @@ enum Change {
     Remove(Rc<Input>),
 }
 
-type Source = (String, f32, u32, [Color; 2]);
+type Source = (String, f32, u32, [Color; 3]);
 
 /// One edit control, in a window of our own that hears what it tells its parent.
 struct Input {
@@ -78,6 +79,7 @@ struct Input {
     /// Nobody sees it. Windows takes the name of an edit control from the text before it.
     label: Cell<HWND>,
     name: RefCell<String>,
+    hint: RefCell<String>,
     /// The window procedure that it had before.
     procedure: Cell<WNDPROC>,
     /// The text until the edit control is there.
@@ -107,6 +109,7 @@ struct Style {
     /// The height of a line, in pixels.
     line: i32,
     ink: COLORREF,
+    pale: COLORREF,
     paper: COLORREF,
     brush: HBRUSH,
 }
@@ -148,8 +151,10 @@ impl<Id: Clone + PartialEq> Fields<Id> {
             let old = input.style.borrow().clone();
             let same = old.is_some_and(|old| Rc::ptr_eq(&old, &style));
             let same = same && *input.name.borrow() == field.name;
+            let same = same && *input.hint.borrow() == field.hint;
             if !same || input.placed.get() != place {
                 input.name.replace(field.name.clone());
+                input.hint.replace(field.hint.clone());
                 changes.push(Change::Place(input, place, style.clone()));
             }
         }
@@ -202,6 +207,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
             edit: Cell::default(),
             label: Cell::default(),
             name: RefCell::default(),
+            hint: RefCell::default(),
             procedure: Cell::new(None),
             text: RefCell::default(),
             quiet: Cell::new(false),
@@ -241,7 +247,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
     }
 
     fn style(&mut self, theme: &Theme, dpi: u32) -> Rc<Style> {
-        let colors = [theme.on_window, theme.field];
+        let colors = [theme.on_window, theme.quiet, theme.field];
         let source = (theme.font.clone(), theme.font_size, dpi, colors);
         if let Some((style, from)) = &self.style
             && *from == source
@@ -427,6 +433,19 @@ impl Input {
             }
             let (to, parts) = (WPARAM(picture.0 as usize), LPARAM(PRF_CLIENT as isize));
             CallWindowProcW(self.procedure.get(), edit, WM_PRINTCLIENT, to, parts);
+            // for no letters at all DrawTextW reads what it should not
+            let mut hint: Vec<_> = self.hint.borrow().encode_utf16().collect();
+            if let Some(style) = &*self.style.borrow()
+                && !hint.is_empty()
+                && GetWindowTextLengthW(edit) == 0
+            {
+                let font = SelectObject(picture, style.font.into());
+                SetTextColor(picture, style.pale);
+                SetBkMode(picture, TRANSPARENT);
+                let how = DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS;
+                DrawTextW(picture, &mut hint, &mut client, how);
+                SelectObject(picture, font);
+            }
             let _ = BitBlt(dc, 0, 0, width, height, Some(picture), 0, 0, SRCCOPY);
             SelectObject(picture, before);
             let _ = DeleteObject(bitmap.into());
@@ -480,6 +499,7 @@ impl Style {
                 font,
                 line: metrics.tmHeight.max(1),
                 ink: color(theme.on_window),
+                pale: color(theme.quiet),
                 paper,
                 brush: CreateSolidBrush(paper),
             }
@@ -560,7 +580,15 @@ unsafe extern "system" fn host_procedure(
             }
             WM_COMMAND if lparam.0 == input.edit.get().0 as isize => {
                 match (wparam.0 >> 16) as u32 {
-                    EN_CHANGE if !input.quiet.get() => input.say(Said::Changed),
+                    EN_CHANGE => {
+                        // The edit control only paints its letters, and there may be a hint under them.
+                        if !input.hint.borrow().is_empty() {
+                            let _ = InvalidateRect(Some(input.edit.get()), None, false);
+                        }
+                        if !input.quiet.get() {
+                            input.say(Said::Changed);
+                        }
+                    }
                     EN_SETFOCUS => input.say(Said::Focus),
                     _ => {}
                 }

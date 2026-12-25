@@ -19,6 +19,7 @@ const GLOW: f32 = 4.0;
 pub struct Field<Id> {
     pub(crate) id: Id,
     pub(crate) name: String,
+    pub(crate) hint: String,
 }
 
 impl<Id> Field<Id> {
@@ -28,7 +29,15 @@ impl<Id> Field<Id> {
         Self {
             id,
             name: name.into(),
+            hint: String::new(),
         }
+    }
+
+    /// Pale words in an empty field, such as "Search". They go away with the first letter, so what the user has
+    /// to know belongs into a label.
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = hint.into();
+        self
     }
 }
 

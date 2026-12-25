@@ -164,6 +164,18 @@ impl Drop for App {
     }
 }
 
+/// What is on the screen, if anyone saw this desktop.
+fn picture(edit: HWND) -> Bitmap {
+    let bitmap = Bitmap::new(234, 16);
+    unsafe {
+        let _ = UpdateWindow(edit);
+        let dc = GetDC(Some(edit));
+        BitBlt(bitmap.dc, 0, 0, 234, 16, Some(dc), 0, 0, SRCCOPY).unwrap();
+        ReleaseDC(Some(edit), dc);
+    }
+    bitmap
+}
+
 fn focus() -> HWND {
     unsafe { GetFocus() }
 }
@@ -327,15 +339,8 @@ fn it_has_the_colours_of_the_theme() {
     app.fields.set_text(&1, "██");
     app.click(1);
     let edit = app.edits()[0];
-    // what is on the screen, if anyone saw this desktop
     let seen = || {
-        let bitmap = Bitmap::new(234, 16);
-        unsafe {
-            let _ = UpdateWindow(edit);
-            let dc = GetDC(Some(edit));
-            BitBlt(bitmap.dc, 0, 0, 234, 16, Some(dc), 0, 0, SRCCOPY).unwrap();
-            ReleaseDC(Some(edit), dc);
-        }
+        let bitmap = picture(edit);
         assert_eq!(bitmap.pixel(200, 5), 0x102030);
         // the letters start at the left edge
         assert_ne!(bitmap.pixel(1, 8), 0x102030);
@@ -383,4 +388,36 @@ fn the_frame_shows_which_one_has_the_keyboard() {
     app.run();
     assert!(app.ui.needs_frame());
     assert_eq!(lit(&app), []);
+}
+
+#[test]
+fn a_hint_is_there_until_something_is_written() {
+    let mut app = App::new();
+    let edit = app.edits()[0];
+    let theme = Theme {
+        field: Color::rgb(0),
+        on_window: Color::rgb(0xFF0000),
+        quiet: Color::rgb(0x0000FF),
+        ..Theme::dark()
+    };
+    app.ui.set_theme(theme, Instant::now());
+    let show = |app: &mut App, hint: &str| {
+        app.ui.show(Field::new(1, "Tên").hint(hint), Instant::now());
+        app.run();
+    };
+    // the colour in the middle of a block
+    let seen = || picture(edit).pixel(6, 8);
+    show(&mut app, "██");
+    assert_eq!(seen(), 0x0000FF);
+    app.write(edit, "i");
+    assert_eq!(seen(), 0);
+    app.write(edit, "\u{8}");
+    assert_eq!(app.fields.text(&1), "");
+    assert_eq!(seen(), 0x0000FF);
+    app.fields.set_text(&1, "██");
+    assert_eq!(seen(), 0xFF0000);
+    app.fields.set_text(&1, "");
+    assert_eq!(seen(), 0x0000FF);
+    show(&mut app, "");
+    assert_eq!(seen(), 0);
 }
