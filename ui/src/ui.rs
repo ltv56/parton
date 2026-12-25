@@ -13,11 +13,15 @@ use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
 use windows_text::{FontWeight, TextFormat, TextLayout, Trimming, WordWrapping};
 
-use crate::accessibility::{CLICK, FOCUS};
+use crate::accessibility::{CLICK, FOCUS, MOVE};
 use crate::layout::{Control, Layout};
 use crate::picker::{self, Choice, Track};
 use crate::shadow::{Shadows, scale};
-use crate::{Area, Button, Checkbox, Item, Label, Shadow, Switch, Theme, checkbox, switch};
+use crate::tip::Tip;
+use crate::{
+    Area, Button, Checkbox, Item, Label, Shadow, Slider, Switch, Theme, checkbox, progress, slider,
+    switch,
+};
 
 const SIDE: f32 = 15.0;
 /// Wider than any screen, so a text stays on one line.
@@ -35,6 +39,8 @@ const PRESS: Spring = Spring {
 
 /// How much is left of the colours of something that can't be used now.
 const PALE: f32 = 0.42;
+/// How long a progress line takes to get to where it is now.
+const FILL: Duration = Duration::from_millis(250);
 /// How fast a button goes down when a key presses it. With `PRESS` it gets about as small as with the mouse.
 const TAP: f32 = 40.0;
 const BORDER: f32 = 1.0;
@@ -61,6 +67,13 @@ pub struct Ui<Id> {
     mouse: Option<(f32, f32)>,
     /// The mouse button went down on this one, and did not come up yet.
     held: Option<Id>,
+    /// How far the mouse was from the middle of the knob when it took a slider.
+    grip: f32,
+    /// Where the user wants a slider, until the app asks.
+    wanted: Option<(Id, f64)>,
+    tip: Option<Tip>,
+    /// The user did something with the mouse last, and not with the keyboard.
+    mouse_last: bool,
     /// Where the keyboard is.
     focus: Option<Id>,
     /// Only after the user touched the keyboard: with the mouse, the ring is in the way.
@@ -72,6 +85,19 @@ pub struct Ui<Id> {
     version: u64,
     /// The number for the next control that was not there before.
     next: usize,
+}
+
+/// A key that some controls use, see [`Ui::key`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
 }
 
 /// A control with its place.
@@ -91,6 +117,8 @@ pub(crate) struct Canvas<'a> {
     pub(crate) theme: &'a Theme,
     pub(crate) shadows: &'a Shadows,
     pub(crate) now: Instant,
+    /// Its size.
+    pub(crate) window: (f32, f32),
     /// For all colours. Less than 1 for what can't be used now.
     pub(crate) opacity: f32,
 }
@@ -115,7 +143,7 @@ pub(crate) struct Look {
     pub(crate) hover: Motion,
     /// From 0 to 1, and a bit past them.
     pub(crate) press: Motion,
-    /// The same, for what can be on.
+    /// The same, for what can be on. For a slider it is where the knob is.
     pub(crate) on: Motion,
 }
 
@@ -131,6 +159,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             shown: Vec::new(),
             mouse: None,
             held: None,
+            grip: 0.0,
+            wanted: None,
+            tip: None,
+            mouse_last: true,
             focus: None,
             focus_shown: false,
             active: true,
@@ -154,6 +186,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             shown.text = lay_out(&shown.control, &theme);
         }
         self.theme = theme;
+        // it has the old font
+        self.tip = None;
         if let Some(layout) = &mut self.layout {
             layout.measure_again();
         }
@@ -191,7 +225,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     let width = (width - checkbox::TEXT).max(0.0);
                     shown.text.set_max_size(width, ONE_LINE);
                 }
-                Control::Button(_) | Control::Switch(_) | Control::Choice(_) => {}
+                _ => {}
             }
         }
         self.cards = places.cards;
@@ -209,19 +243,37 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let before = std::mem::take(&mut self.shown);
         let tracks = std::mem::take(&mut self.tracks);
         let (layout, content) = Layout::new(content.into());
-        let mut labels = before.iter().filter(|old| old.id().is_none());
+        let of_kind = |kind: fn(&Control<Id>) -> bool| {
+            let before = before.iter();
+            before.filter(move |old| kind(&old.control))
+        };
+        let mut labels = of_kind(|old| matches!(old, Control::Label(_)));
+        let mut lines = of_kind(|old| matches!(old, Control::Progress(_)));
         let shown = content.controls.into_iter().map(|control| {
             let old = match &control {
                 // They have no name, so the first one stays the first one.
                 Control::Label(_) => labels.next(),
+                Control::Progress(_) => lines.next(),
                 _ => before.iter().find(|old| old.id() == control.id()),
             };
-            let on = control.is_on();
+            let on = control.part();
             let (number, mut look) =
                 old.map_or((self.next, Look::new(on)), |old| (old.number, old.look));
             match old {
-                Some(old) if old.control.is_on() != on => look.turn(on, now),
-                Some(_) => {}
+                Some(old) if old.control.part() == on => {}
+                // It is under the mouse, not on its way there.
+                Some(_) if control.as_slider().is_some() && self.held.as_ref() == control.id() => {
+                    look.on = Motion::new(on);
+                }
+                Some(_) if matches!(control, Control::Progress(_)) => {
+                    let duration = if animations_enabled() {
+                        FILL
+                    } else {
+                        Duration::ZERO
+                    };
+                    look.on.ease_to(on, duration, now);
+                }
+                Some(_) => swing(&mut look.on, on, now),
                 None => self.next += 1,
             }
             Shown {
@@ -265,33 +317,45 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             held.is_some_and(|held| held.control.is_enabled())
         });
         self.focus = self.focus.take().filter(|id| self.has(id));
+        self.wanted = self.wanted.take().filter(|(id, _)| self.has(id));
         self.place(now);
     }
 
     /// For `WM_MOUSEMOVE`, and with None for `WM_MOUSELEAVE`.
     pub fn mouse_moved(&mut self, to: Option<(f32, f32)>, now: Instant) {
+        // Windows also tells where it is when it did not move.
+        self.mouse_last |= to.is_some() && to != self.mouse;
         self.mouse = to;
+        self.slide();
         self.follow_mouse(now);
     }
 
-    /// For `WM_LBUTTONDOWN`. True when it is on a button. Call `SetCapture` then, to hear of it when
+    /// For `WM_LBUTTONDOWN`. True when it is on a control. Call `SetCapture` then, to hear of it when
     /// the mouse button comes up outside the window.
     pub fn mouse_down(&mut self, at: (f32, f32), now: Instant) -> bool {
         self.mouse = Some(at);
+        self.mouse_last = true;
+        self.hide_tip();
         self.held = self.under_mouse().cloned();
         if self.held.is_some() {
             self.set_focus(self.held.clone(), false);
+        }
+        if let Some((slider, area)) = self.held_slider() {
+            self.grip = slider.grip(at.0, area);
+            self.slide();
         }
         self.follow_mouse(now);
         self.held.is_some()
     }
 
-    /// For `WM_LBUTTONUP`. Returns the button that was clicked: the mouse went down and came up on it.
+    /// For `WM_LBUTTONUP`. Returns the control that was clicked: the mouse went down and came up on it. For a
+    /// slider it means that the user let go of it, wherever that was.
     pub fn mouse_up(&mut self, at: (f32, f32), now: Instant) -> Option<Id> {
         self.mouse = Some(at);
-        let held = self.held.take();
-        let over = self.under_mouse();
-        let clicked = held.filter(|held| over == Some(held));
+        self.slide();
+        let clicked = self.over().filter(|over| self.held.as_ref() == Some(*over));
+        let clicked = clicked.cloned();
+        self.held = None;
         self.follow_mouse(now);
         clicked
     }
@@ -301,6 +365,65 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn mouse_lost(&mut self, now: Instant) {
         self.held = None;
         self.follow_mouse(now);
+    }
+
+    /// Ask after your messages, before [`needs_frame`](Self::needs_frame). Something can be about to happen without
+    /// a message: a tip shows up when the mouse rests for a while. Then it returns how long to wait at most, before
+    /// you ask again. With None there is nothing to wait for.
+    pub fn tick(&mut self, now: Instant) -> Option<Duration> {
+        if self.held.is_some() {
+            return None;
+        }
+        let old = self.tip.take();
+        let was_shown = old.as_ref().is_some_and(Tip::is_shown);
+        let Some(shown) = self.with_tip() else {
+            if was_shown {
+                self.needs_frame.set(true);
+            }
+            return None;
+        };
+        let (number, text) = (shown.number, shown.control.tip());
+        let mut tip = match old {
+            Some(tip) if tip.is_for(number, text) => tip,
+            _ => Tip::new(number, text, was_shown, now),
+        };
+        let wait = tip.wait(&self.theme, now);
+        if tip.is_shown() && !was_shown {
+            self.needs_frame.set(true);
+        }
+        self.tip = Some(tip);
+        wait
+    }
+
+    /// The control that should show its tip.
+    fn with_tip(&self) -> Option<&Shown<Id>> {
+        let shown = if self.mouse_last {
+            let mouse = self.mouse?;
+            self.shown.iter().find(|shown| shown.area.contains(mouse))
+        } else {
+            let focus = self.focus_at().filter(|_| self.focus_shown && self.active);
+            focus.map(|at| &self.shown[at])
+        };
+        shown.filter(|shown| !shown.control.tip().is_empty())
+    }
+
+    /// Until the mouse or the keyboard goes to something else.
+    fn hide_tip(&mut self) {
+        let Some(shown) = self.with_tip() else {
+            return;
+        };
+        let mut tip = Tip::new(shown.number, shown.control.tip(), false, Instant::now());
+        tip.go();
+        if self.tip.replace(tip).is_some_and(|old| old.is_shown()) {
+            self.needs_frame.set(true);
+        }
+    }
+
+    /// Where the user moved a [`Slider`](crate::Slider). Ask after your messages, where you also ask
+    /// [`needs_frame`](Self::needs_frame): a mouse sends many messages between two frames, and only the last
+    /// place counts. Then call [`show`](Self::show) with the new value.
+    pub fn new_value(&mut self) -> Option<(Id, f64)> {
+        self.wanted.take()
     }
 
     /// For `WM_SETFOCUS`, and with false for `WM_KILLFOCUS`. The line around the control that has the keyboard
@@ -317,6 +440,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// For the Tab key, `back` when Shift is down. Goes to the next button, in the order of
     /// [`show`](Self::show), and from the last one to the first.
     pub fn focus_next(&mut self, back: bool) {
+        self.mouse_last = false;
         // A picker counts as one, the arrow keys go through its choices.
         let is_stop = |at: &usize| match self.track_of(*at) {
             Some(track) => *at == track.choices.start + track.chosen.unwrap_or(0),
@@ -343,13 +467,42 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.set_focus(next, true);
     }
 
-    /// For the left and up key, `back`, and the right and down key. When the keyboard is on a
-    /// [`Picker`](crate::Picker), it returns the choice next to it, as if that was clicked. It returns None at
-    /// the ends and everywhere else, so the app can use these keys for something else there.
-    pub fn choose_next(&mut self, back: bool) -> Option<Id> {
+    /// For the other keys that controls use, in `WM_KEYDOWN`.
+    ///
+    /// On a [`Picker`](crate::Picker) it goes to another choice, and returns that one as if it was clicked. On a
+    /// [`Slider`](crate::Slider) it returns None, and [`new_value`](Self::new_value) has the new value. It
+    /// returns None everywhere else too.
+    pub fn key(&mut self, key: Key) -> Option<Id> {
+        self.mouse_last = false;
+        self.hide_tip();
         let at = self.focus_at()?;
+        let shown = &self.shown[at];
+        if let Some(slider) = shown.control.as_slider() {
+            if slider.enabled && self.held.is_none() {
+                // Keys can come faster than the app asks.
+                let mut slider = slider.clone();
+                if let Some((id, value)) = &self.wanted
+                    && *id == slider.id
+                {
+                    slider = slider.at(*value);
+                }
+                let (id, value) = (slider.id.clone(), slider.after(key));
+                self.set_focus(Some(id.clone()), true);
+                self.want(id, value);
+            }
+            return None;
+        }
         let choices = self.track_of(at)?.choices.clone();
-        let next = if back { at.checked_sub(1)? } else { at + 1 };
+        let next = match key {
+            Key::Left | Key::Up => at.checked_sub(1)?,
+            Key::Right | Key::Down => at + 1,
+            Key::Home => choices.start,
+            Key::End => choices.end - 1,
+            Key::PageUp | Key::PageDown => return None,
+        };
+        if next == at {
+            return None;
+        }
         if !choices.contains(&next) || !self.shown[next].control.is_enabled() {
             return None;
         }
@@ -374,8 +527,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// For the Enter and the Space key. Returns the button that has the focus. One that is held with the
     /// mouse is not clicked twice.
     pub fn press_focused(&mut self, now: Instant) -> Option<Id> {
+        self.mouse_last = false;
+        self.hide_tip();
         let id = self.focus.clone().filter(|_| self.held.is_none())?;
-        if !self.find(&id)?.control.is_enabled() {
+        let control = &self.find(&id)?.control;
+        if !control.is_enabled() || control.as_slider().is_some() {
             return None;
         }
         self.set_focus(Some(id.clone()), true);
@@ -389,12 +545,21 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     /// For the message that you gave to [`Accessibility`](crate::Accessibility), with its `wparam` and
-    /// `lparam`. Returns the button that a screen reader clicked.
+    /// `lparam`. Returns the control that a screen reader clicked. It can move a slider too, see
+    /// [`new_value`](Self::new_value).
     pub fn asked(&mut self, wparam: usize, lparam: isize, now: Instant) -> Option<Id> {
-        // Any program can send the message, so there may be no such button.
+        // Any program can send the message, so there may be no such control.
+        let (wparam, moved) = (wparam & !MOVE, wparam & MOVE != 0);
         let mut shown = self.shown.iter();
         let shown = shown.find(|shown| shown.number == wparam && shown.control.is_enabled())?;
         let id = shown.id()?.clone();
+        if moved {
+            let value = f64::from(f32::from_bits(lparam as u32));
+            let slider = shown.control.as_slider().filter(|_| value.is_finite())?;
+            let value = slider.closest(value);
+            self.want(id, value);
+            return None;
+        }
         match lparam {
             CLICK => {
                 self.set_focus(Some(id), true);
@@ -456,6 +621,35 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.needs_frame.get()
     }
 
+    /// The mouse can leave a slider while it moves the knob, up and down too.
+    fn over(&self) -> Option<&Id> {
+        if self.held_slider().is_some() {
+            return self.held.as_ref();
+        }
+        self.under_mouse()
+    }
+
+    fn held_slider(&self) -> Option<(&Slider<Id>, Area)> {
+        let held = self.find(self.held.as_ref()?)?;
+        held.control.as_slider().map(|slider| (slider, held.area))
+    }
+
+    /// Takes the knob to the mouse.
+    fn slide(&mut self) {
+        if let Some((x, _)) = self.mouse
+            && let Some((slider, area)) = self.held_slider()
+        {
+            let (id, value) = (slider.id.clone(), slider.value_at(x - self.grip, area));
+            self.want(id, value);
+        }
+    }
+
+    fn want(&mut self, id: Id, value: f64) {
+        let there = self.find(&id).and_then(|shown| shown.control.as_slider());
+        let there = there.is_some_and(|slider| slider.value() == value);
+        self.wanted = (!there).then_some((id, value));
+    }
+
     fn under_mouse(&self) -> Option<&Id> {
         let mouse = self.mouse?;
         let mut over = self
@@ -467,7 +661,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     /// Sends every button to where it should be, now that something about the mouse changed.
     fn follow_mouse(&mut self, now: Instant) {
-        let over = self.under_mouse().cloned();
+        let over = self.over().cloned();
         for shown in &mut self.shown {
             let id = shown.id();
             if id.is_none() {
@@ -495,6 +689,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             theme,
             shadows,
             now,
+            window: self.size,
             opacity: 1.0,
         };
         let pale = |enabled| Canvas {
@@ -529,10 +724,18 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 Control::Choice(_) => {
                     picker::draw_choice(area, &shown.text, look, &canvas)?;
                 }
+                Control::Slider(_) => slider::draw(area, &shown.text, look, focused, &canvas)?,
+                Control::Progress(_) => progress::draw(area, look, &canvas)?,
                 Control::Label(label) => shown.draw_label(label, target, theme)?,
             }
         }
-        let moving = self.shown.iter().any(|shown| shown.look.is_moving(now))
+        if let Some(tip) = &self.tip
+            && let Some(shown) = self.shown.iter().find(|shown| shown.number == tip.number)
+        {
+            tip.draw(shown.area, &canvas)?;
+        }
+        let moving = self.tip.as_ref().is_some_and(|tip| tip.is_moving(now))
+            || self.shown.iter().any(|shown| shown.look.is_moving(now))
             || self.tracks.iter().any(|track| track.at.is_moving(now));
         self.needs_frame.set(moving);
         Ok(())
@@ -568,18 +771,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 }
 
 impl Look {
-    fn new(on: bool) -> Self {
+    fn new(on: f32) -> Self {
         Self {
             hovered: false,
             pressed: false,
             hover: Motion::new(0.0),
             press: Motion::new(0.0),
-            on: Motion::new(as_number(on)),
+            on: Motion::new(on),
         }
-    }
-
-    fn turn(&mut self, on: bool, now: Instant) {
-        swing(&mut self.on, as_number(on), now);
     }
 
     /// Returns whether anything is new. The mouse sends far more messages than that.
@@ -613,13 +812,14 @@ impl Look {
 
 impl<Id> Control<Id> {
     /// None for what only tells something.
-    fn id(&self) -> Option<&Id> {
+    pub(crate) fn id(&self) -> Option<&Id> {
         match self {
             Control::Button(button) => Some(&button.id),
             Control::Switch(switch) => Some(&switch.id),
             Control::Checkbox(checkbox) => Some(&checkbox.id),
             Control::Choice(choice) => Some(&choice.id),
-            Control::Label(_) => None,
+            Control::Slider(slider) => Some(&slider.id),
+            Control::Label(_) | Control::Progress(_) => None,
         }
     }
 
@@ -630,17 +830,36 @@ impl<Id> Control<Id> {
             Control::Switch(switch) => switch.enabled,
             Control::Checkbox(checkbox) => checkbox.enabled,
             Control::Choice(choice) => choice.enabled,
-            Control::Label(_) => false,
+            Control::Slider(slider) => slider.enabled,
+            Control::Label(_) | Control::Progress(_) => false,
         }
     }
 
-    fn is_on(&self) -> bool {
+    /// Empty for none.
+    pub(crate) fn tip(&self) -> &str {
         match self {
+            Control::Button(button) => &button.tip,
+            _ => "",
+        }
+    }
+
+    fn as_slider(&self) -> Option<&Slider<Id>> {
+        match self {
+            Control::Slider(slider) => Some(slider),
+            _ => None,
+        }
+    }
+
+    /// How much of it is on, from 0 to 1.
+    fn part(&self) -> f32 {
+        as_number(match self {
             Control::Switch(Switch { on, .. }) => *on,
             Control::Checkbox(Checkbox { ticked, .. }) => *ticked,
             Control::Choice(Choice { chosen, .. }) => *chosen,
-            _ => false,
-        }
+            Control::Slider(slider) => return slider.part(),
+            Control::Progress(progress) => return progress.part(),
+            Control::Button(_) | Control::Label(_) => false,
+        })
     }
 }
 
@@ -662,6 +881,8 @@ impl<Id> Shown<Id> {
                 (width, theme.button_height - 2.0 * picker::GAP)
             }
             Control::Switch(_) => switch::SIZE,
+            Control::Slider(_) => (slider::SMALLEST, slider::HEIGHT),
+            Control::Progress(_) => (slider::SMALLEST, progress::HEIGHT),
             Control::Checkbox(_) => {
                 let (width, height) = self.measure_text(room - checkbox::TEXT, false);
                 (width + checkbox::TEXT, height.max(checkbox::HEIGHT))
@@ -774,7 +995,8 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
             (button.text.as_str(), theme.font_size, weight, true)
         }
         Control::Choice(choice) => (choice.text.as_str(), theme.font_size, 500, true),
-        Control::Switch(_) => ("", theme.font_size, 400, true),
+        Control::Slider(slider) => (slider.text.as_str(), theme.font_size, 600, true),
+        Control::Switch(_) | Control::Progress(_) => ("", theme.font_size, 400, true),
         Control::Checkbox(checkbox) => (checkbox.text.as_str(), theme.font_size, 400, false),
         Control::Label(label) => {
             let (size, weight) = if label.title {
@@ -797,7 +1019,7 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
 }
 
 /// Moves the edges to the nearest pixels, or a straight edge would be blurred.
-fn sharp(area: Area, target: &ID2D1DCRenderTarget) -> D2D_RECT_F {
+pub(crate) fn sharp(area: Area, target: &ID2D1DCRenderTarget) -> D2D_RECT_F {
     let scale = scale(target);
     let edge = |place: f32| (place * scale).round() / scale;
     D2D_RECT_F {

@@ -3,7 +3,8 @@ use taffy::prelude::*;
 use taffy::{LayoutInput, LayoutOutput, TaffyResult};
 
 use crate::picker::{self, Choice, Track};
-use crate::{Button, Checkbox, Label, Picker, Switch};
+use crate::slider;
+use crate::{Button, Checkbox, Label, Picker, Progress, Slider, Switch};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -14,7 +15,7 @@ pub struct Area {
     pub bottom: f32,
 }
 
-/// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Picker`], a [`Label`] or a
+/// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Picker`], a [`Slider`], a [`Progress`], a [`Label`] or a
 /// [`Group`].
 pub struct Item<Id>(What<Id>);
 
@@ -29,6 +30,8 @@ pub(crate) enum Control<Id> {
     Switch(Switch<Id>),
     Checkbox(Checkbox<Id>),
     Choice(Choice<Id>),
+    Slider(Slider<Id>),
+    Progress(Progress),
     Label(Label),
 }
 
@@ -157,6 +160,18 @@ impl<Id> From<Switch<Id>> for Item<Id> {
 impl<Id> From<Checkbox<Id>> for Item<Id> {
     fn from(checkbox: Checkbox<Id>) -> Self {
         Self(What::Control(Control::Checkbox(checkbox)))
+    }
+}
+
+impl<Id> From<Slider<Id>> for Item<Id> {
+    fn from(slider: Slider<Id>) -> Self {
+        Self(What::Control(Control::Slider(slider)))
+    }
+}
+
+impl<Id> From<Progress> for Item<Id> {
+    fn from(progress: Progress) -> Self {
+        Self(What::Control(Control::Progress(progress)))
     }
 }
 
@@ -302,6 +317,14 @@ fn node<Id: PartialEq>(
         What::Control(control) => {
             let style = match &control {
                 Control::Label(label) => room(label.fill),
+                // from side to side in a column, and what is left in a row
+                Control::Slider(_) | Control::Progress(_) => Style {
+                    min_size: Size {
+                        width: length(slider::SMALLEST),
+                        height: auto(),
+                    },
+                    ..room(!in_column)
+                },
                 _ => no_wider(in_column),
             };
             leaf(tree, style, control, found)

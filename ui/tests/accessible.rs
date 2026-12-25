@@ -6,18 +6,22 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Picker, Switch, Theme, Ui};
+use parton_ui::{
+    Accessibility, Button, Checkbox, Group, Label, Picker, Progress, Slider, Switch, Theme, Ui,
+};
 use windows::Win32::Foundation::{GENERIC_ALL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, HDESK, SetThreadDesktop};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement6,
+    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, ToggleState_Off, ToggleState_On,
     TreeScope_Children, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
-    UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_TextControlTypeId,
-    UIA_TogglePatternId,
+    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
+    UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_TextControlTypeId,
+    UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -25,12 +29,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_GETOBJECT,
     WNDCLASSW, WS_POPUP,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, Interface, w};
 
 const ASKED: u32 = WM_APP;
 const RENAME: u32 = WM_APP + 1;
 const TAB: u32 = WM_APP + 2;
 const PICK: u32 = WM_APP + 3;
+const SLIDE: u32 = WM_APP + 4;
 
 struct App {
     ui: Ui<&'static str>,
@@ -82,10 +87,27 @@ unsafe extern "system" fn wnd_proc(
                     .choice("small", "Small")
                     .choice("large", "Large");
                 let row = Group::row()
-                    .with(Button::new("save", "Save"))
+                    .with(Button::new("save", "Save").tip("Ctrl+S"))
                     .with(picker)
                     .with(Button::new("cancel", "Cancel").enabled(false));
                 app.ui.show(row, Instant::now());
+            });
+        }
+        SLIDE => {
+            with_app(|app| {
+                let value = match app.ui.new_value() {
+                    Some((_, value)) => value,
+                    None if app.ui.area(&"size").is_some() => return,
+                    None => 20.0,
+                };
+                let slider = Slider::new("size", "Size", value)
+                    .text("twenty")
+                    .range(10.0, 60.0)
+                    .step(5.0);
+                let column = Group::column()
+                    .with(slider)
+                    .with(Progress::new("Download", 0.25));
+                app.ui.show(column, Instant::now());
             });
         }
         TAB => {
@@ -303,6 +325,9 @@ fn a_screen_reader_finds_the_choices_in_their_picker() {
     let all = controls(&client, &window);
     let enabled = |at: usize| unsafe { all[at].1.CurrentIsEnabled().unwrap().as_bool() };
     assert_eq!([0, 1, 2].map(enabled), [true, true, false]);
+    let save: IUIAutomationElement6 = all[0].1.cast().unwrap();
+    let tip = unsafe { save.CurrentFullDescription() };
+    assert_eq!(tip.unwrap(), "Ctrl+S");
     let picker = all[1].1.clone();
     let choices = inside(&client, &picker);
     assert_eq!(names(&choices), "Small Large");
@@ -326,6 +351,44 @@ fn a_screen_reader_finds_the_choices_in_their_picker() {
     }
     let clicked = window.clicked.recv_timeout(Duration::from_secs(5));
     assert_eq!(clicked, Ok("small"));
+}
+
+#[test]
+fn a_screen_reader_moves_a_slider_and_reads_a_progress() {
+    let (window, client) = (Window::new(), automation());
+    window.post(SLIDE);
+    assert!(soon(|| controls(&client, &window)[0].0 == "Size"));
+    let slider = controls(&client, &window).remove(0).1;
+    let range: IUIAutomationRangeValuePattern = unsafe {
+        assert_eq!(slider.CurrentControlType(), Ok(UIA_SliderControlTypeId));
+        slider.GetCurrentPatternAs(UIA_RangeValuePatternId).unwrap()
+    };
+    unsafe {
+        assert_eq!(range.CurrentMinimum(), Ok(10.0));
+        assert_eq!(range.CurrentMaximum(), Ok(60.0));
+        assert_eq!(range.CurrentSmallChange(), Ok(5.0));
+        assert_eq!(range.CurrentValue(), Ok(20.0));
+        let text: IUIAutomationValuePattern =
+            slider.GetCurrentPatternAs(UIA_ValuePatternId).unwrap();
+        assert_eq!(text.CurrentValue().unwrap(), "twenty");
+        assert!(!range.CurrentIsReadOnly().unwrap().as_bool());
+        range.SetValue(43.0).unwrap();
+        let progress = controls(&client, &window).remove(1).1;
+        assert_eq!(name(&progress), "Download");
+        assert_eq!(
+            progress.CurrentControlType(),
+            Ok(UIA_ProgressBarControlTypeId)
+        );
+        let done: IUIAutomationRangeValuePattern = progress
+            .GetCurrentPatternAs(UIA_RangeValuePatternId)
+            .unwrap();
+        assert_eq!(done.CurrentValue(), Ok(25.0));
+        assert!(done.CurrentIsReadOnly().unwrap().as_bool());
+    }
+    assert!(soon(|| {
+        window.post(SLIDE);
+        unsafe { range.CurrentValue() == Ok(45.0) }
+    }));
 }
 
 #[test]
