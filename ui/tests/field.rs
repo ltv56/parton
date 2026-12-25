@@ -647,3 +647,16 @@ fn ctrl_backspace_deletes_a_word() {
     app.write(edit, CTRL_BACKSPACE);
     assert_eq!(app.fields.text(&1), "");
 }
+
+#[test]
+fn a_long_text_can_get_longer() {
+    let mut app = App::new();
+    for lines in [1, 2] {
+        app.ui
+            .show(Field::new(1, "Ghi chú").lines(lines), Instant::now());
+        app.run();
+        app.fields.set_text(&1, &"a".repeat(70_000));
+        app.write(app.edits()[0], "x");
+        assert_eq!(app.fields.text(&1).len(), 70_001);
+    }
+}

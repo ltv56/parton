@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
-    EM_GETPASSWORDCHAR, EM_GETSEL, EM_LINESCROLL, EM_REPLACESEL, EM_SETMARGINS, EM_SETPASSWORDCHAR,
-    EM_SETSEL,
+    EM_GETPASSWORDCHAR, EM_GETSEL, EM_LINESCROLL, EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETMARGINS,
+    EM_SETPASSWORDCHAR, EM_SETSEL,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -388,7 +388,6 @@ impl Input {
             );
             // without it only the name is missing
             self.label.set(label.unwrap_or_default());
-            let text = to_windows(&self.text.take());
             let several = self.kind.borrow().lines > 1;
             self.several.set(several);
             let lines = if several {
@@ -399,7 +398,7 @@ impl Input {
             let edit = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("EDIT"),
-                &text,
+                None,
                 WS_CHILD | WS_VISIBLE | WINDOW_STYLE(lines as u32),
                 0,
                 0,
@@ -420,7 +419,12 @@ impl Input {
             self.procedure
                 .set(std::mem::transmute::<isize, WNDPROC>(before));
             self.edit.set(edit);
+            // Without this nobody can write more than 30,000 letters.
+            SendMessageW(edit, EM_SETLIMITTEXT, Some(WPARAM(0)), None);
         }
+        // Windows makes no window with a text of 64 KB.
+        let text = self.text.take();
+        self.set_text(&text);
     }
 
     fn remove(&self) {
