@@ -2,7 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_INVALIDARG, HMODULE, HWND};
+use windows::Win32::Foundation::{
+    D2DERR_RECREATE_TARGET, D2DERR_WRONG_STATE, E_INVALIDARG, HMODULE, HWND,
+};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
 };
@@ -55,6 +57,7 @@ pub struct EffectSurface {
     hwnd: HWND,
     effect: Box<[u8]>,
     dpi: Cell<f32>,
+    painting: Cell<bool>,
     /// None after the devices were lost and could not be made again.
     devices: LeakOnExit<RefCell<Option<Rc<Devices>>>>,
 }
@@ -96,6 +99,15 @@ struct Scene<'a> {
     shapes: &'a [Shape],
 }
 
+/// Ends the painting, also after a panic.
+struct Painting<'a>(&'a Cell<bool>);
+
+impl Drop for Painting<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 /// One frame of an [`EffectSurface`] being drawn. It ends when the paint closure returns.
 pub struct EffectFrame<'a> {
     context: &'a ID2D1DeviceContext,
@@ -112,6 +124,7 @@ impl EffectSurface {
             hwnd,
             effect: effect.into(),
             dpi: Cell::new(dpi),
+            painting: Cell::new(false),
             devices: LeakOnExit::new(RefCell::new(Some(Rc::new(devices)))),
         })
     }
@@ -133,6 +146,8 @@ impl EffectSurface {
     /// When the devices are lost, the surface makes new ones and runs `paint` once more. Create
     /// brushes and bitmaps inside `paint`: they only work with the devices of the frame they were
     /// made in.
+    ///
+    /// A `draw` inside `paint` is refused. It can come from a window message, so draw later then.
     pub fn draw<R>(
         &self,
         size: (u32, u32),
@@ -144,6 +159,10 @@ impl EffectSurface {
         if empty || params.len() > MAX_PARAMS || !shapes_make_sense(shapes) {
             return Err(E_INVALIDARG.into());
         }
+        if self.painting.replace(true) {
+            return Err(D2DERR_WRONG_STATE.into());
+        }
+        let _painting = Painting(&self.painting);
         let scene = Scene {
             size,
             dpi: self.dpi.get(),
@@ -995,16 +1014,24 @@ mod tests {
     }
 
     #[test]
-    fn painting_can_use_the_surface() {
+    fn a_frame_inside_a_frame_is_refused() {
         let window = Hidden::new();
         let surface = EffectSurface::new(window.0.0, 96.0, &nothing()).unwrap();
-        let drawn = surface.draw((40, 30), &[], &EVERYWHERE, |_| {
-            surface.set_dpi(120.0)?;
-            // may fail, but must not panic
-            let _ = surface.draw((20, 20), &[], &EVERYWHERE, |_| Ok(()));
-            Ok(7)
-        });
-        assert!(drawn.is_err() || drawn == Ok(7));
+        for size in [(40, 30), (20, 20)] {
+            let drawn = surface.draw((40, 30), &[], &EVERYWHERE, |_| {
+                surface.set_dpi(120.0)?;
+                let inside = surface.draw(size, &[], &EVERYWHERE, |_| Ok(()));
+                Ok(inside.unwrap_err().code())
+            });
+            assert_eq!(drawn, Ok(D2DERR_WRONG_STATE));
+        }
+        // a panic ends the frame as well
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            surface.draw((40, 30), &[], &EVERYWHERE, |_| -> Result<()> {
+                panic!("on purpose")
+            })
+        }));
+        assert!(panic.is_err());
         assert_eq!(surface.draw((40, 30), &[], &EVERYWHERE, |_| Ok(1)), Ok(1));
     }
 
