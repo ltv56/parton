@@ -17,11 +17,11 @@ use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, HDESK, SetThre
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement6,
     IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
-    UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
+    IUIAutomationTogglePattern, IUIAutomationValuePattern, ToggleState_Off, ToggleState_On,
+    TreeScope_Children, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
     UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
     UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_TextControlTypeId,
-    UIA_TogglePatternId,
+    UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -101,6 +101,7 @@ unsafe extern "system" fn wnd_proc(
                     None => 20.0,
                 };
                 let slider = Slider::new("size", "Size", value)
+                    .text("twenty")
                     .range(10.0, 60.0)
                     .step(5.0);
                 let column = Group::column()
@@ -367,6 +368,9 @@ fn a_screen_reader_moves_a_slider_and_reads_a_progress() {
         assert_eq!(range.CurrentMaximum(), Ok(60.0));
         assert_eq!(range.CurrentSmallChange(), Ok(5.0));
         assert_eq!(range.CurrentValue(), Ok(20.0));
+        let text: IUIAutomationValuePattern =
+            slider.GetCurrentPatternAs(UIA_ValuePatternId).unwrap();
+        assert_eq!(text.CurrentValue().unwrap(), "twenty");
         assert!(!range.CurrentIsReadOnly().unwrap().as_bool());
         range.SetValue(43.0).unwrap();
         let progress = controls(&client, &window).remove(1).1;

@@ -1,9 +1,10 @@
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::core::Result;
+use windows_text::TextLayout;
 
-use crate::Area;
 use crate::ui::{Canvas, Key, Look, draw_border, draw_focus};
+use crate::{Area, tip};
 
 pub(crate) const HEIGHT: f32 = 32.0;
 /// It gets as wide as there is room for, but not smaller than this.
@@ -23,6 +24,7 @@ pub struct Slider<Id> {
     pub(crate) id: Id,
     pub(crate) name: String,
     pub(crate) enabled: bool,
+    pub(crate) text: String,
     value: f64,
     from: f64,
     to: f64,
@@ -37,6 +39,7 @@ impl<Id> Slider<Id> {
             id,
             name: name.into(),
             enabled: true,
+            text: String::new(),
             value,
             from: 0.0,
             to: 1.0,
@@ -52,6 +55,12 @@ impl<Id> Slider<Id> {
     /// Only values that are a number of steps away from the start, and the end. An arrow key goes one step.
     pub fn step(mut self, step: f64) -> Self {
         self.step = step;
+        self
+    }
+
+    /// How the value reads, such as "80%". It is above the knob while the user holds it, and screen readers say it.
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = text.into();
         self
     }
 
@@ -161,7 +170,13 @@ fn way(left: f32, right: f32) -> (f32, f32) {
     (left + RADIUS, (right - left - 2.0 * RADIUS).max(0.0))
 }
 
-pub(crate) fn draw(area: D2D_RECT_F, look: &Look, focused: bool, canvas: &Canvas) -> Result<()> {
+pub(crate) fn draw(
+    area: D2D_RECT_F,
+    text: &TextLayout,
+    look: &Look,
+    focused: bool,
+    canvas: &Canvas,
+) -> Result<()> {
     let Canvas {
         target, theme, now, ..
     } = *canvas;
@@ -201,6 +216,17 @@ pub(crate) fn draw(area: D2D_RECT_F, look: &Look, focused: bool, canvas: &Canvas
         if focused {
             draw_focus(&knob, theme, &brush, target);
         }
+    }
+    let (size, held) = (tip::size(text), look.press.value(now).clamp(0.0, 1.0));
+    if text.metrics().width > 0.0 && held > 0.0 {
+        // around the knob before it grew, so it does not move up and down
+        let knob = Area {
+            left: x - RADIUS,
+            top: y - RADIUS,
+            right: x + RADIUS,
+            bottom: y + RADIUS,
+        };
+        tip::draw(tip::above(knob, size, canvas.window), text, held, canvas)?;
     }
     Ok(())
 }

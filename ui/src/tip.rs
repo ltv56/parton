@@ -93,56 +93,78 @@ impl Tip {
         None
     }
 
-    pub(crate) fn draw(&self, control: Area, window: (f32, f32), canvas: &Canvas) -> Result<()> {
+    pub(crate) fn draw(&self, control: Area, canvas: &Canvas) -> Result<()> {
         let State::Shown(text, seen) = &self.state else {
             return Ok(());
         };
-        let Canvas {
-            target, theme, now, ..
-        } = *canvas;
-        let size = text.metrics();
-        let size = (
-            size.width.ceil() + 2.0 * SIDE,
-            size.height.ceil() + 2.0 * TOP,
-        );
-        let area = sharp(place(control, size, window), target);
-        let shape = D2D1_ROUNDED_RECT {
-            rect: area,
-            radiusX: RADIUS,
-            radiusY: RADIUS,
-        };
-        // SAFETY: the shape, the colours and the text outlive the calls, and the frame is open.
-        unsafe {
-            let brush = target.CreateSolidColorBrush(&theme.tip.d2d(), None)?;
-            brush.SetOpacity(seen.value(now));
-            target.FillRoundedRectangle(&shape, &brush);
-            draw_border(&shape, theme, &brush, target);
-            brush.SetColor(&theme.on_tip.d2d());
-            target.DrawTextLayout(
-                Vector2::new(area.left + SIDE, area.top + TOP),
-                text.as_interface::<IDWriteTextLayout>(),
-                &brush,
-                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-            );
-        }
-        Ok(())
+        let area = under(control, size(text), canvas.window);
+        draw(area, text, seen.value(canvas.now), canvas)
     }
 }
 
-/// Under the middle of the control. Above it when there is no room, and never out of the window at the left or
-/// the top, where a text starts.
-fn place(control: Area, (width, height): (f32, f32), window: (f32, f32)) -> Area {
+/// With the room around the text.
+pub(crate) fn size(text: &TextLayout) -> (f32, f32) {
+    let size = text.metrics();
+    (
+        size.width.ceil() + 2.0 * SIDE,
+        size.height.ceil() + 2.0 * TOP,
+    )
+}
+
+pub(crate) fn draw(area: Area, text: &TextLayout, seen: f32, canvas: &Canvas) -> Result<()> {
+    let Canvas { target, theme, .. } = *canvas;
+    let area = sharp(area, target);
+    let shape = D2D1_ROUNDED_RECT {
+        rect: area,
+        radiusX: RADIUS,
+        radiusY: RADIUS,
+    };
+    // SAFETY: the shape, the colours and the text outlive the calls, and the frame is open.
+    unsafe {
+        let brush = target.CreateSolidColorBrush(&theme.tip.d2d(), None)?;
+        brush.SetOpacity(seen);
+        target.FillRoundedRectangle(&shape, &brush);
+        draw_border(&shape, theme, &brush, target);
+        brush.SetColor(&theme.on_tip.d2d());
+        target.DrawTextLayout(
+            Vector2::new(area.left + SIDE, area.top + TOP),
+            text.as_interface::<IDWriteTextLayout>(),
+            &brush,
+            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+        );
+    }
+    Ok(())
+}
+
+/// Under the middle of the control, or above it when there is no room.
+fn under(control: Area, size: (f32, f32), window: (f32, f32)) -> Area {
+    let (under, above) = tops(control, size.1);
+    let no_room = under + size.1 + EDGE > window.1 && above >= EDGE;
+    place(control, size, window, if no_room { above } else { under })
+}
+
+/// Above the middle of the control, or under it when there is no room.
+pub(crate) fn above(control: Area, size: (f32, f32), window: (f32, f32)) -> Area {
+    let (under, above) = tops(control, size.1);
+    place(
+        control,
+        size,
+        window,
+        if above >= EDGE { above } else { under },
+    )
+}
+
+/// The top of a tip that is under the control, and of one that is above it.
+fn tops(control: Area, height: f32) -> (f32, f32) {
+    (control.bottom + GAP, control.top - GAP - height)
+}
+
+/// Never out of the window at the left, where a text starts.
+fn place(control: Area, (width, height): (f32, f32), window: (f32, f32), top: f32) -> Area {
     let middle = (control.left + control.right) / 2.0;
     let left = (middle - width / 2.0)
         .min(window.0 - EDGE - width)
         .max(EDGE);
-    let under = control.bottom + GAP;
-    let above = control.top - GAP - height;
-    let top = if under + height + EDGE > window.1 && above >= EDGE {
-        above
-    } else {
-        under
-    };
     Area {
         left,
         top,
@@ -165,7 +187,7 @@ mod tests {
                 right: left + 20.0,
                 bottom: top + 20.0,
             };
-            let tip = place(control, (60.0, 30.0), window);
+            let tip = under(control, (60.0, 30.0), window);
             assert_eq!((tip.right - tip.left, tip.bottom - tip.top), (60.0, 30.0));
             (tip.left, tip.top)
         };
@@ -180,7 +202,14 @@ mod tests {
             right: 300.0,
             bottom: 90.0,
         };
-        let tip = place(control, (400.0, 30.0), window);
+        let tip = under(control, (400.0, 30.0), window);
         assert_eq!((tip.left, tip.top), (4.0, 98.0));
+        let tip = above(control, (400.0, 30.0), window);
+        assert_eq!((tip.left, tip.top), (4.0, 98.0));
+        let control = Area {
+            top: 42.0,
+            ..control
+        };
+        assert_eq!(above(control, (60.0, 30.0), window).top, 4.0);
     }
 }

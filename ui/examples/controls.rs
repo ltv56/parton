@@ -113,7 +113,8 @@ impl App {
             .choice(Id::Large, "Large");
         let corners = Slider::new(Id::Corners, "Round corners", self.corners.into())
             .range(0.0, 18.0)
-            .step(1.0);
+            .step(1.0)
+            .text(format!("{}", self.corners));
         let corners = Group::row()
             .gap(16.0)
             .with(Label::new("Round corners").one_line())

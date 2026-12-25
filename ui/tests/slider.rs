@@ -210,3 +210,34 @@ fn no_line_is_seen_through_a_pale_knob() {
     let row = |y: u32| [115, 122, 129].map(|x| bitmap.pixel(x, y));
     assert_eq!(row(Y as u32), row(Y as u32 - 6));
 }
+
+#[test]
+fn its_text_is_there_while_it_is_held() {
+    let now = Instant::now();
+    let later = now + Duration::from_secs(5);
+    let theme = Theme {
+        tip: Color::rgb(0xFF0000),
+        ..Theme::dark()
+    };
+    let mut ui = Ui::new(theme);
+    ui.set_size((244.0, 100.0), now);
+    let show = |ui: &mut Ui<u32>, text: &str| {
+        let slider = slider(50.0).text(text);
+        ui.show(Group::column().padding(50.0).with(slider), now);
+    };
+    show(&mut ui, "50%");
+    // the knob is at 110 to 134 and 54 to 78, the text ends 8 above it
+    let red = |ui: &Ui<u32>, now: Instant| {
+        let bitmap = picture(ui, now);
+        let column: Vec<_> = (0..100).map(|y| bitmap.pixel(122, y) == 0xFF0000).collect();
+        column.iter().rposition(|red| *red)
+    };
+    assert_eq!(red(&ui, later), None);
+    ui.mouse_down((122.0, 66.0), now);
+    assert_eq!(red(&ui, later), Some(45));
+    show(&mut ui, "");
+    assert_eq!(red(&ui, later), None);
+    show(&mut ui, "50%");
+    ui.mouse_up((122.0, 66.0), later);
+    assert_eq!(red(&ui, later + Duration::from_secs(5)), None);
+}

@@ -117,6 +117,8 @@ pub(crate) struct Canvas<'a> {
     pub(crate) theme: &'a Theme,
     pub(crate) shadows: &'a Shadows,
     pub(crate) now: Instant,
+    /// Its size.
+    pub(crate) window: (f32, f32),
     /// For all colours. Less than 1 for what can't be used now.
     pub(crate) opacity: f32,
 }
@@ -687,6 +689,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             theme,
             shadows,
             now,
+            window: self.size,
             opacity: 1.0,
         };
         let pale = |enabled| Canvas {
@@ -721,7 +724,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 Control::Choice(_) => {
                     picker::draw_choice(area, &shown.text, look, &canvas)?;
                 }
-                Control::Slider(_) => slider::draw(area, look, focused, &canvas)?,
+                Control::Slider(_) => slider::draw(area, &shown.text, look, focused, &canvas)?,
                 Control::Progress(_) => progress::draw(area, look, &canvas)?,
                 Control::Label(label) => shown.draw_label(label, target, theme)?,
             }
@@ -729,7 +732,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         if let Some(tip) = &self.tip
             && let Some(shown) = self.shown.iter().find(|shown| shown.number == tip.number)
         {
-            tip.draw(shown.area, self.size, &canvas)?;
+            tip.draw(shown.area, &canvas)?;
         }
         let moving = self.tip.as_ref().is_some_and(|tip| tip.is_moving(now))
             || self.shown.iter().any(|shown| shown.look.is_moving(now))
@@ -992,9 +995,8 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
             (button.text.as_str(), theme.font_size, weight, true)
         }
         Control::Choice(choice) => (choice.text.as_str(), theme.font_size, 500, true),
-        Control::Switch(_) | Control::Slider(_) | Control::Progress(_) => {
-            ("", theme.font_size, 400, true)
-        }
+        Control::Slider(slider) => (slider.text.as_str(), theme.font_size, 600, true),
+        Control::Switch(_) | Control::Progress(_) => ("", theme.font_size, 400, true),
         Control::Checkbox(checkbox) => (checkbox.text.as_str(), theme.font_size, 400, false),
         Control::Label(label) => {
             let (size, weight) = if label.title {

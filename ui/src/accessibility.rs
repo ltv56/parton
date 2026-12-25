@@ -187,6 +187,9 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 let mut node = Node::new(Role::Slider);
                 node.set_label(slider.name.as_str());
                 node.set_numeric_value(slider.value());
+                if !slider.text.is_empty() {
+                    node.set_value(slider.text.as_str());
+                }
                 let ((from, to), (small, large)) = (slider.ends(), slider.steps());
                 node.set_min_numeric_value(from);
                 node.set_max_numeric_value(to);
