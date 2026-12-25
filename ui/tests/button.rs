@@ -200,3 +200,80 @@ fn it_asks_for_a_frame_only_when_something_changes() {
     assert_eq!(picture(&ui, 1.0, later).pixel(114, 38), 0x3A3A41);
     assert!(!ui.needs_frame());
 }
+
+/// Above the main button of [`two`] and above the other one, where the line of the focus goes.
+fn focus_lines(ui: &Ui<u32>, now: Instant) -> (bool, bool) {
+    let bitmap = picture(ui, 1.0, now);
+    (
+        bitmap.pixel(30, 17) != WINDOW,
+        bitmap.pixel(130, 17) != WINDOW,
+    )
+}
+
+#[test]
+fn tab_goes_around_and_shows_where_it_is() {
+    let (mut ui, now) = (Ui::new(Theme::dark()), Instant::now());
+    ui.focus_next(false);
+    assert_eq!(ui.press_focused(now), None);
+    ui.show(two(), now);
+    assert_eq!(focus_lines(&ui, now), (false, false));
+    ui.focus_next(false);
+    assert!(ui.needs_frame());
+    assert_eq!(focus_lines(&ui, now), (true, false));
+    ui.focus_next(false);
+    assert_eq!(focus_lines(&ui, now), (false, true));
+    ui.focus_next(false);
+    assert_eq!(focus_lines(&ui, now), (true, false));
+    ui.focus_next(true);
+    assert_eq!(focus_lines(&ui, now), (false, true));
+
+    let mut ui = Ui::new(Theme::dark());
+    ui.show(two(), now);
+    ui.focus_next(true);
+    assert_eq!(ui.press_focused(now), Some(2));
+}
+
+#[test]
+fn a_key_clicks_the_button_with_the_focus() {
+    let (mut ui, start) = (Ui::new(Theme::dark()), Instant::now());
+    ui.show(two(), start);
+    assert_eq!(ui.press_focused(start), None);
+    ui.focus_next(false);
+    let rest = picture(&ui, 1.0, start).pixel(11, 38);
+    assert_eq!(ui.press_focused(start), Some(1));
+    assert!(ui.needs_frame());
+    if parton::animations_enabled() {
+        // it goes down and comes back by itself
+        let soon = start + Duration::from_millis(50);
+        assert_ne!(picture(&ui, 1.0, soon).pixel(11, 38), rest);
+    }
+    let later = start + Duration::from_secs(5);
+    assert_eq!(picture(&ui, 1.0, later).pixel(11, 38), rest);
+
+    // not twice at once
+    ui.mouse_down(SAVE, later);
+    assert_eq!(ui.press_focused(later), None);
+    ui.mouse_lost(later);
+
+    // The focus does not wait for a button that went away.
+    ui.show([], later);
+    ui.show(two(), later);
+    assert_eq!(ui.press_focused(later), None);
+}
+
+#[test]
+fn the_mouse_moves_the_focus_but_does_not_show_it() {
+    let (mut ui, now) = (Ui::new(Theme::dark()), Instant::now());
+    ui.show(two(), now);
+    ui.focus_next(false);
+    ui.mouse_down(CANCEL, now);
+    ui.mouse_lost(now);
+    assert_eq!(focus_lines(&ui, now), (false, false));
+    // beside the buttons, it stays where it is
+    ui.mouse_down(NOWHERE, now);
+    assert_eq!(ui.press_focused(now), Some(2));
+    assert_eq!(
+        focus_lines(&ui, now + Duration::from_secs(5)),
+        (false, true)
+    );
+}

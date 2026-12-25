@@ -25,9 +25,14 @@ const PRESS: Spring = Spring {
     damping: 25.0,
 };
 
+/// How fast a button goes down when a key presses it. With `PRESS` it gets about as small as with the mouse.
+const TAP: f32 = 40.0;
+const FOCUS_GAP: f32 = 2.0;
+const FOCUS_WIDTH: f32 = 2.0;
+
 /// The controls of one window.
 ///
-/// Tell it what the mouse does, and it tells you which button was clicked. It has no timer: ask
+/// Tell it what the mouse and the keyboard do, and it tells you which button was clicked. It has no timer: ask
 /// [`needs_frame`](Self::needs_frame) when to draw again.
 ///
 /// Places are in units of 1/96 inch from the top left corner of the window. Laying out text panics when
@@ -39,6 +44,10 @@ pub struct Ui<Id> {
     mouse: Option<(f32, f32)>,
     /// The mouse button went down on this one, and did not come up yet.
     held: Option<Id>,
+    /// Where the keyboard is.
+    focus: Option<Id>,
+    /// Only after the user touched the keyboard: with the mouse, the ring is in the way.
+    focus_shown: bool,
     needs_frame: Cell<bool>,
 }
 
@@ -68,6 +77,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             shown: Vec::new(),
             mouse: None,
             held: None,
+            focus: None,
+            focus_shown: false,
             needs_frame: Cell::new(true),
         }
     }
@@ -85,8 +96,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.shown = shown.collect();
         self.needs_frame.set(true);
         // One that went away can't be clicked when it comes back.
-        let held = self.held.take();
-        self.held = held.filter(|id| self.shown.iter().any(|shown| shown.button.id == *id));
+        self.held = self.held.take().filter(|id| self.has(id));
+        self.focus = self.focus.take().filter(|id| self.has(id));
         self.follow_mouse(now);
     }
 
@@ -101,6 +112,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn mouse_down(&mut self, at: (f32, f32), now: Instant) -> bool {
         self.mouse = Some(at);
         self.held = self.under_mouse().map(|shown| shown.button.id.clone());
+        if self.held.is_some() {
+            self.set_focus(self.held.clone(), false);
+        }
         self.follow_mouse(now);
         self.held.is_some()
     }
@@ -120,6 +134,50 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn mouse_lost(&mut self, now: Instant) {
         self.held = None;
         self.follow_mouse(now);
+    }
+
+    /// For the Tab key, `back` when Shift is down. Goes to the next button, in the order of
+    /// [`show`](Self::show), and from the last one to the first.
+    pub fn focus_next(&mut self, back: bool) {
+        let count = self.shown.len();
+        if count == 0 {
+            return;
+        }
+        let focus = self.focus.as_ref();
+        let at = focus.and_then(|id| self.shown.iter().position(|shown| shown.button.id == *id));
+        let next = match (at, back) {
+            (Some(at), false) => (at + 1) % count,
+            (Some(at), true) => (at + count - 1) % count,
+            (None, false) => 0,
+            (None, true) => count - 1,
+        };
+        self.set_focus(Some(self.shown[next].button.id.clone()), true);
+    }
+
+    /// For the Enter and the Space key. Returns the button that has the focus. One that is held with the
+    /// mouse is not clicked twice.
+    pub fn press_focused(&mut self, now: Instant) -> Option<Id> {
+        let id = self.focus.clone().filter(|_| self.held.is_none())?;
+        self.set_focus(Some(id.clone()), true);
+        if animations_enabled()
+            && let Some(shown) = self.shown.iter_mut().find(|shown| shown.button.id == id)
+        {
+            shown.look.press.kick(TAP, PRESS, now);
+        }
+        self.needs_frame.set(true);
+        Some(id)
+    }
+
+    fn has(&self, id: &Id) -> bool {
+        self.shown.iter().any(|shown| shown.button.id == *id)
+    }
+
+    fn set_focus(&mut self, focus: Option<Id>, shown: bool) {
+        if self.focus != focus || self.focus_shown != shown {
+            self.focus = focus;
+            self.focus_shown = shown;
+            self.needs_frame.set(true);
+        }
     }
 
     /// Whether the last frame is out of date, or something in it was still moving. Ask it after your
@@ -156,7 +214,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn draw(&self, frame: &Frame, now: Instant) -> Result<()> {
         let target: &ID2D1DCRenderTarget = frame.as_interface();
         for shown in &self.shown {
-            shown.draw(target, &self.theme, now)?;
+            let focused = self.focus_shown && self.focus.as_ref() == Some(&shown.button.id);
+            shown.draw(target, &self.theme, focused, now)?;
         }
         let moving = self.shown.iter().any(|shown| shown.look.is_moving(now));
         self.needs_frame.set(moving);
@@ -207,7 +266,13 @@ impl<Id> Shown<Id> {
         (area.left..area.right).contains(&x) && (area.top..area.bottom).contains(&y)
     }
 
-    fn draw(&self, target: &ID2D1DCRenderTarget, theme: &Theme, now: Instant) -> Result<()> {
+    fn draw(
+        &self,
+        target: &ID2D1DCRenderTarget,
+        theme: &Theme,
+        focused: bool,
+        now: Instant,
+    ) -> Result<()> {
         let Self { text, area, .. } = self;
         let (fill, hover, ink) = if self.button.main {
             (theme.accent, theme.accent_hover, theme.on_accent)
@@ -240,6 +305,10 @@ impl<Id> Shown<Id> {
                 &brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
+            if focused {
+                brush.SetColor(&theme.focus.d2d());
+                target.DrawRoundedRectangle(&around(&shape), &brush, FOCUS_WIDTH, None);
+            }
             target.SetTransform(&before);
         }
         Ok(())
@@ -264,6 +333,21 @@ fn place<Id>(button: Button<Id>, theme: &Theme, look: Look) -> Shown<Id> {
         text,
         area,
         look,
+    }
+}
+
+/// The middle of the line around a control with the focus.
+fn around(shape: &D2D1_ROUNDED_RECT) -> D2D1_ROUNDED_RECT {
+    let out = FOCUS_GAP + FOCUS_WIDTH / 2.0;
+    D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: shape.rect.left - out,
+            top: shape.rect.top - out,
+            right: shape.rect.right + out,
+            bottom: shape.rect.bottom + out,
+        },
+        radiusX: shape.radiusX + out,
+        radiusY: shape.radiusY + out,
     }
 }
 

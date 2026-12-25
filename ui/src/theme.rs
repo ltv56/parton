@@ -26,6 +26,8 @@ pub struct Theme {
     pub accent: Color,
     pub accent_hover: Color,
     pub on_accent: Color,
+    /// The line around the control that the keyboard is on.
+    pub focus: Color,
     pub font: String,
     pub font_size: f32,
     pub button_height: f32,
@@ -75,6 +77,7 @@ impl Theme {
             accent: Color::rgb(0x5A85F8),
             accent_hover: Color::rgb(0x7295F8),
             on_accent: Color::rgb(0x0C0C10),
+            focus: Color::rgb(0xF4F3F7),
             font: font(),
             font_size: 14.5,
             button_height: 36.0,

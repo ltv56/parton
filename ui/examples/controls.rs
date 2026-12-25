@@ -18,7 +18,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VIRTUAL_KEY, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -26,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
     PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOZORDER,
     SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT,
-    WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_QUIT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{Result, w};
 
@@ -108,6 +109,39 @@ fn paint(hwnd: HWND) {
     let _ = unsafe { EndPaint(hwnd, &ps) };
 }
 
+fn clicked(hwnd: HWND, id: Id) {
+    match id {
+        Id::Save => {
+            with_app(|app| {
+                app.saved += 1;
+                app.show();
+            });
+        }
+        Id::Close => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+    }
+}
+
+/// Returns false for a key that nothing here wants.
+fn key(hwnd: HWND, key: VIRTUAL_KEY, repeated: bool) -> bool {
+    let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+    match key {
+        VK_TAB => {
+            with_app(|app| app.ui.focus_next(shift));
+        }
+        // a key that stays down clicks once
+        VK_RETURN | VK_SPACE if repeated => {}
+        VK_RETURN | VK_SPACE => {
+            if let Some(id) = with_app(|app| app.ui.press_focused(Instant::now())).flatten() {
+                clicked(hwnd, id);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) {
     let now = Instant::now();
     let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
@@ -134,19 +168,10 @@ fn mouse(hwnd: HWND, msg: u32, lparam: LPARAM) {
             }
         }
         WM_LBUTTONUP => {
-            let clicked = with_app(|app| app.ui.mouse_up(at, now)).flatten();
+            let id = with_app(|app| app.ui.mouse_up(at, now)).flatten();
             let _ = unsafe { ReleaseCapture() };
-            match clicked {
-                Some(Id::Save) => {
-                    with_app(|app| {
-                        app.saved += 1;
-                        app.show();
-                    });
-                }
-                Some(Id::Close) => {
-                    let _ = unsafe { DestroyWindow(hwnd) };
-                }
-                None => {}
+            if let Some(id) = id {
+                clicked(hwnd, id);
             }
         }
         _ => {
@@ -186,6 +211,12 @@ unsafe extern "system" fn wnd_proc(
         WM_PAINT => paint(hwnd),
         WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED => {
             mouse(hwnd, msg, lparam);
+        }
+        WM_KEYDOWN => {
+            let repeated = lparam.0 & 1 << 30 != 0;
+            if !key(hwnd, VIRTUAL_KEY(wparam.0 as u16), repeated) {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
         }
         WM_DPICHANGED => {
             let dpi = (wparam.0 & 0xFFFF) as f32;
