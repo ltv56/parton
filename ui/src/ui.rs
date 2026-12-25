@@ -13,7 +13,7 @@ use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
 use windows_text::{FontWeight, TextFormat, TextLayout, Trimming, WordWrapping};
 
-use crate::accessibility::{CLICK, FOCUS, MOVE};
+use crate::accessibility::{CLICK, FOCUS, MOVE, SHOW};
 use crate::layout::{Control, Layout, Place};
 use crate::picker::{self, Choice, Track};
 use crate::scroll::Scroll;
@@ -333,7 +333,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.shown = shown.collect();
         self.tracks = content.tracks;
         let scrolls = content.scrolls.into_iter();
-        self.scrolls = scrolls.map(|id| Scroll::new(id, &self.scrolls)).collect();
+        let scrolls = scrolls.map(|id| {
+            self.next += 1;
+            Scroll::new(id, &self.scrolls, self.next - 1)
+        });
+        self.scrolls = scrolls.collect();
         for track in &mut self.tracks {
             // It is the one from before when it has the same first choice.
             let first = |shown: &[Shown<Id>], choices: &Range<usize>| {
@@ -418,13 +422,16 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     fn scroll_to_focus(&mut self, now: Instant) {
-        let Some(at) = self.focus_at() else {
-            return;
-        };
+        if let Some(at) = self.focus_at() {
+            self.scroll_to(at, now);
+        }
+    }
+
+    fn scroll_to(&mut self, control: usize, now: Instant) {
         let Place {
             mut area,
             mut inside,
-        } = self.shown[at].home;
+        } = self.shown[control].home;
         while let Some(at) = inside {
             area = self.scrolls[at].reveal(area, now);
             inside = self.scrolls[at].outer();
@@ -735,8 +742,16 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn asked(&mut self, wparam: usize, lparam: isize, now: Instant) -> Option<Id> {
         // Any program can send the message, so there may be no such control.
         let (wparam, moved) = (wparam & !MOVE, wparam & MOVE != 0);
-        let mut shown = self.shown.iter();
-        let shown = shown.find(|shown| shown.number == wparam && shown.control.is_enabled())?;
+        let at = self.shown.iter().position(|shown| shown.number == wparam)?;
+        if lparam == SHOW && !moved {
+            self.scroll_to(at, now);
+            self.move_on(now);
+            return None;
+        }
+        let shown = &self.shown[at];
+        if !shown.control.is_enabled() {
+            return None;
+        }
         let id = shown.id()?.clone();
         if moved {
             let value = f64::from(f32::from_bits(lparam as u32));
@@ -766,10 +781,16 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         &self.tracks
     }
 
-    /// The number and the place of each control.
-    pub(crate) fn outline(&self) -> impl Iterator<Item = (usize, &Control<Id>, Area)> {
+    /// The number and the place of each control, and what it scrolls with.
+    pub(crate) fn outline(
+        &self,
+    ) -> impl Iterator<Item = (usize, &Control<Id>, Area, Option<usize>)> {
         let shown = self.shown.iter();
-        shown.map(|shown| (shown.number, &shown.control, shown.area))
+        shown.map(|shown| (shown.number, &shown.control, shown.area, shown.home.inside))
+    }
+
+    pub(crate) fn scrolls(&self) -> &[Scroll<Id>] {
+        &self.scrolls
     }
 
     /// None for a field: that is a window of its own.

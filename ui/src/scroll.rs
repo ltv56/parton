@@ -23,6 +23,8 @@ const GLIDE: Duration = Duration::from_millis(200);
 /// A part of the window that shows a piece of what is in it.
 pub(crate) struct Scroll<Id> {
     pub(crate) id: Id,
+    /// For a screen reader.
+    pub(crate) number: usize,
     /// Where it is when the one around it is at its top.
     home: Place,
     /// How high all that is in it is.
@@ -41,10 +43,12 @@ pub(crate) struct Scroll<Id> {
 }
 
 impl<Id: PartialEq> Scroll<Id> {
-    pub(crate) fn new(id: Id, before: &[Self]) -> Self {
+    /// `next` is a number that nothing has yet.
+    pub(crate) fn new(id: Id, before: &[Self], next: usize) -> Self {
         let old = before.iter().find(|old| old.id == id);
         Self {
             id,
+            number: old.map_or(next, |old| old.number),
             home: Place::default(),
             content: 0.0,
             to: old.map_or(0.0, |old| old.to),
