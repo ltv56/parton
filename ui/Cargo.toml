@@ -13,6 +13,7 @@ publish = false
 accesskit = "0.25.2"
 accesskit_windows = "0.35.2"
 parton = { path = ".." }
+taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 windows = { version = "0.101", features = [
     "Foundation_Numerics",
     "Win32_Foundation",

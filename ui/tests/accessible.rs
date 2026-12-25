@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parton_ui::{Accessibility, Button, Theme, Ui};
+use parton_ui::{Accessibility, Button, Group, Theme, Ui};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -62,8 +62,7 @@ unsafe extern "system" fn wnd_proc(
         }
         RENAME => {
             with_app(|app| {
-                let saved = Button::new("save", "Saved", (10.0, 20.0));
-                app.ui.show([saved], Instant::now());
+                app.ui.show(Button::new("save", "Saved"), Instant::now());
             });
         }
         TAB => {
@@ -118,10 +117,10 @@ impl Window {
             )
             .unwrap();
             let mut ui = Ui::new(Theme::dark());
-            let buttons = [
-                Button::new("save", "Save", (10.0, 20.0)).main(),
-                Button::new("cancel", "Cancel", (110.0, 20.0)),
-            ];
+            let buttons = Group::row()
+                .padding(20.0)
+                .with(Button::new("save", "Save").main())
+                .with(Button::new("cancel", "Cancel"));
             ui.show(buttons, Instant::now());
             APP.set(Some(App {
                 ui,
@@ -251,6 +250,6 @@ fn a_screen_reader_knows_where_the_buttons_are() {
     let scale =
         f64::from(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window.hwnd()) }) / 96.0;
     let at = |place: f64, units: f64| (place + units * scale).round() as i32;
-    assert_eq!((area.left, area.top), (at(100.0, 10.0), at(200.0, 20.0)));
+    assert_eq!((area.left, area.top), (at(100.0, 20.0), at(200.0, 20.0)));
     assert_eq!(area.bottom, at(200.0, 56.0));
 }

@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
-use parton_ui::{Accessibility, Button, Theme, Ui};
+use parton_ui::{Accessibility, Button, Group, Theme, Ui};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -74,17 +74,22 @@ impl App {
             0 => "Close".into(),
             count => format!("Close ({count} saved)"),
         };
-        let buttons = [
-            Button::new(Id::Save, "Save changes", (24.0, 24.0)).main(),
-            Button::new(Id::Close, close, (24.0, 72.0)),
-        ];
+        let buttons = Group::column()
+            .padding(24.0)
+            .gap(12.0)
+            .with(Button::new(Id::Save, "Save changes").main())
+            .with(Button::new(Id::Close, close));
         self.ui.show(buttons, Instant::now());
     }
 
-    fn paint(&self, hwnd: HWND, hdc: HDC) -> Result<()> {
+    fn paint(&mut self, hwnd: HWND, hdc: HDC) -> Result<()> {
         let mut client = RECT::default();
         unsafe { GetClientRect(hwnd, &mut client)? };
         let (width, height) = (client.right as u32, client.bottom as u32);
+        // Here it can't be forgotten, and the same size again costs nothing.
+        let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+        let size = (width as f32 / scale, height as f32 / scale);
+        self.ui.set_size(size, Instant::now());
         let window = self.ui.theme().window;
         let background = D2D1_COLOR_F {
             r: window.red,
