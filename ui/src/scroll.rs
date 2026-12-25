@@ -6,9 +6,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETWHEELSCROLLLINES, SystemParametersInfoW, WHEEL_DELTA,
 };
 
-use crate::Area;
 use crate::layout::Place;
 use crate::ui::{Canvas, sharp};
+use crate::{Area, Key};
 use windows::core::Result;
 
 /// For each line that Windows wants for one notch of the wheel. With the usual 3 lines it is as far as in a browser.
@@ -95,6 +95,33 @@ impl<Id> Scroll<Id> {
         // A touchpad sends small steps that are smooth already.
         let notches = i32::from(turned) % WHEEL_DELTA as i32 == 0;
         self.go(to, notches, now)
+    }
+
+    /// Goes as far as it needs to show all of `area`, and the line around the focus. That is where it is when nothing is
+    /// scrolled. Returns where it is after that.
+    pub(crate) fn reveal(&mut self, area: Area, now: Instant) -> Area {
+        const ROOM: f32 = 8.0;
+        let lowest = area.top - ROOM - self.home.area.top;
+        let highest = area.bottom + ROOM - self.home.area.bottom;
+        // the top of it, when it is higher than all that can be seen
+        self.go(self.to.max(highest).min(lowest), true, now);
+        area.up(self.to)
+    }
+
+    /// Returns whether it uses the key.
+    pub(crate) fn key(&mut self, key: Key, now: Instant) -> bool {
+        // a bit of the page before stays there, to find the place again
+        let page = (self.height() - LINE).max(LINE);
+        let to = match key {
+            Key::Up => self.to - LINE,
+            Key::Down => self.to + LINE,
+            Key::PageUp => self.to - page,
+            Key::PageDown => self.to + page,
+            Key::Home => 0.0,
+            Key::End => self.end(),
+            Key::Left | Key::Right => return false,
+        };
+        self.go(to, true, now)
     }
 
     /// Returns whether that is somewhere else.

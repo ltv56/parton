@@ -87,6 +87,8 @@ pub struct Ui<Id> {
     focus: Option<Id>,
     /// Only after the user touched the keyboard: with the mouse, the ring is in the way.
     focus_shown: bool,
+    /// Scroll to it at the next look.
+    reveal: bool,
     /// The keyboard is on this window, and not on another one.
     active: bool,
     /// The keyboard is in a field, which is a window of its own.
@@ -183,6 +185,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             mouse_last: true,
             focus: None,
             focus_shown: false,
+            reveal: false,
             active: true,
             typing: false,
             needs_frame: Cell::new(true),
@@ -417,6 +420,20 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         false
     }
 
+    fn scroll_to_focus(&mut self, now: Instant) {
+        let Some(at) = self.focus_at() else {
+            return;
+        };
+        let Place {
+            mut area,
+            mut inside,
+        } = self.shown[at].home;
+        while let Some(at) = inside {
+            area = self.scrolls[at].reveal(area, now);
+            inside = self.scrolls[at].outer();
+        }
+    }
+
     /// Scrolls to where it should be `now`.
     fn move_on(&mut self, now: Instant) {
         if !self.scrolls.iter().any(Scroll::is_moving) {
@@ -484,6 +501,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// a message: something scrolls on, or a tip shows up when the mouse rests for a while. Then it returns how long to
     /// wait at most, before you ask again. With None there is nothing to wait for.
     pub fn tick(&mut self, now: Instant) -> Option<Duration> {
+        if std::mem::take(&mut self.reveal) {
+            self.scroll_to_focus(now);
+        }
         self.move_on(now);
         if self.held.is_some() || self.bar.is_some() {
             return None;
@@ -585,11 +605,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     ///
     /// On a [`Picker`](crate::Picker) it goes to another choice, and returns that one as if it was clicked. On a
     /// [`Slider`](crate::Slider) it returns None, and [`new_value`](Self::new_value) has the new value. It
-    /// returns None everywhere else too.
+    /// returns None everywhere else too, and scrolls when there is something to scroll.
     pub fn key(&mut self, key: Key) -> Option<Id> {
         self.mouse_last = false;
         self.hide_tip();
-        let at = self.focus_at()?;
+        let Some(at) = self.focus_at() else {
+            self.scroll_with(key, None);
+            return None;
+        };
         let shown = &self.shown[at];
         if let Some(slider) = shown.control.as_slider() {
             if slider.enabled && self.held.is_none() {
@@ -606,13 +629,20 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
             return None;
         }
-        let choices = self.track_of(at)?.choices.clone();
+        let Some(track) = self.track_of(at) else {
+            self.scroll_with(key, shown.home.inside);
+            return None;
+        };
+        let choices = track.choices.clone();
         let next = match key {
             Key::Left | Key::Up => at.checked_sub(1)?,
             Key::Right | Key::Down => at + 1,
             Key::Home => choices.start,
             Key::End => choices.end - 1,
-            Key::PageUp | Key::PageDown => return None,
+            Key::PageUp | Key::PageDown => {
+                self.scroll_with(key, self.shown[at].home.inside);
+                return None;
+            }
         };
         if next == at {
             return None;
@@ -623,6 +653,17 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let next = self.shown[next].id().cloned();
         self.set_focus(next.clone(), true);
         next
+    }
+
+    /// With a key that the control has no use for. When it is not `inside` of one, the first one gets the key.
+    fn scroll_with(&mut self, key: Key, inside: Option<usize>) {
+        let mut next = inside.or((!self.scrolls.is_empty()).then_some(0));
+        while let Some(at) = next {
+            if self.scrolls[at].key(key, Instant::now()) {
+                return;
+            }
+            next = self.scrolls[at].outer();
+        }
     }
 
     pub(crate) fn fields(&self) -> impl Iterator<Item = (&Field<Id>, Area)> {
@@ -747,6 +788,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     fn set_focus(&mut self, focus: Option<Id>, shown: bool) {
+        self.reveal |= shown;
         if self.focus != focus || self.focus_shown != shown {
             self.focus = focus;
             self.focus_shown = shown;

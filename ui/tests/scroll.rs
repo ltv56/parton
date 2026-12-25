@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Surface};
-use parton_ui::{Button, Color, Group, Theme, Ui};
+use parton_ui::{Button, Color, Group, Key, Theme, Ui};
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 
 #[path = "../../tests/bitmap/mod.rs"]
@@ -431,4 +431,91 @@ fn only_the_bar_lights_up_while_the_mouse_has_it() {
     ui.mouse_up((3.0, 50.0), now);
     assert_eq!(colours(&mut ui).1, faint);
     assert_ne!(draw(&mut ui, now + SECOND).pixel(3, 50), blue);
+}
+
+/// All of a button can be seen, and the line around it.
+fn is_seen(ui: &Ui<u32>, id: u32) -> bool {
+    let area = ui.area(&id).unwrap();
+    area.top >= 36.0 + 7.9 && area.bottom <= 264.0 - 7.9
+}
+
+#[test]
+fn it_goes_to_what_has_the_keyboard() {
+    let mut now = Instant::now();
+    let padded = list(20).padding(8.0).scroll(LIST);
+    let content = Group::column().gap(0.0).with(Button::new(TOP, "Trên"));
+    let content = content.with(padded).with(Button::new(BOTTOM, "Dưới"));
+    let mut ui = window(content, now);
+    let mut step = |ui: &mut Ui<u32>, back| {
+        ui.focus_next(back);
+        now += SECOND;
+        ui.tick(now);
+        let there = ui.press_focused(now);
+        ui.tick(now + SECOND);
+        there.unwrap()
+    };
+    assert_eq!(step(&mut ui, false), TOP);
+    for id in 0..20 {
+        let before = top(&ui, id);
+        let was_seen = is_seen(&ui, id);
+        assert_eq!(step(&mut ui, false), id);
+        assert!(is_seen(&ui, id), "{id} {}", top(&ui, id));
+        assert!(!was_seen || top(&ui, id) == before, "{id} was seen already");
+    }
+    assert_eq!(step(&mut ui, false), BOTTOM);
+    for id in (0..20).rev() {
+        assert_eq!(step(&mut ui, true), id);
+        assert!(is_seen(&ui, id), "{id}");
+    }
+    // One that is cut off stays so when the mouse clicks it.
+    ui.mouse_wheel(-30, now);
+    let there = top(&ui, 0);
+    let cut = click(&mut ui, 37.0, now).unwrap();
+    assert!(top(&ui, cut) < 36.0);
+    ui.tick(now);
+    ui.tick(now + SECOND);
+    assert_eq!(top(&ui, 0), there);
+}
+
+#[test]
+fn it_goes_to_the_focus_through_one_in_another() {
+    let now = Instant::now();
+    let outer = Group::column()
+        .padding(8.0)
+        .with(content(20))
+        .scroll(LIST + 50);
+    let mut ui = window(outer, now);
+    ui.focus_next(true);
+    ui.tick(now);
+    ui.tick(now + SECOND);
+    let area = ui.area(&BOTTOM).unwrap();
+    assert!(area.bottom <= 296.0 && area.top > 200.0, "{area:?}");
+}
+
+#[test]
+fn keys_scroll_what_the_control_does_not_use() {
+    let mut now = Instant::now();
+    let mut ui = window(content(20), now);
+    let mut key = |ui: &mut Ui<u32>, key| {
+        assert_eq!(ui.key(key), None);
+        now += 10 * SECOND;
+        ui.tick(now);
+        36.0 - top(ui, 0)
+    };
+    for focus in 0..3 {
+        // on nothing, on a button outside, and on one inside
+        if focus > 0 {
+            ui.focus_next(false);
+        }
+        assert_eq!(key(&mut ui, Key::Home), 0.0);
+        let line = key(&mut ui, Key::Down);
+        assert!((10.0..100.0).contains(&line), "{line}");
+        let page = key(&mut ui, Key::PageDown) - line;
+        assert!((150.0..228.0).contains(&page), "{page}");
+        assert_eq!(key(&mut ui, Key::PageUp), line);
+        assert_eq!(key(&mut ui, Key::Right), line);
+        assert_eq!(key(&mut ui, Key::Up), 0.0);
+        assert_eq!(key(&mut ui, Key::End), 720.0 - 228.0);
+        assert_eq!(key(&mut ui, Key::PageDown), 720.0 - 228.0);
+    }
 }
