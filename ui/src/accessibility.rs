@@ -2,7 +2,7 @@ use std::ffi::c_void;
 
 use accesskit::{
     Action, ActionHandler, ActionRequest, ActivationHandler, Affine, Node, NodeId, Rect, Role,
-    TreeId, TreeInfo, TreeUpdate,
+    Toggled, TreeId, TreeInfo, TreeUpdate,
 };
 use accesskit_windows::{Adapter, LRESULT, QueuedEvents};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -10,8 +10,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::Ui;
 use crate::layout::Control;
+use crate::{Area, Ui};
 
 const WINDOW: NodeId = NodeId(0);
 pub(crate) const CLICK: isize = 0;
@@ -140,6 +140,15 @@ impl ActivationHandler for FirstTree {
     }
 }
 
+fn bounds(area: Area) -> Rect {
+    Rect {
+        x0: area.left.into(),
+        y0: area.top.into(),
+        x1: area.right.into(),
+        y1: area.bottom.into(),
+    }
+}
+
 fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
     let mut window = Node::new(Role::Window);
     window.set_transform(Affine::scale(f64::from(dpi) / 96.0));
@@ -149,8 +158,24 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             Control::Button(button) => {
                 let mut node = Node::new(Role::Button);
                 node.set_label(button.text.as_str());
-                node.add_action(Action::Click);
-                node.add_action(Action::Focus);
+                node
+            }
+            Control::Switch(switch) => {
+                let mut node = Node::new(Role::Switch);
+                node.set_label(switch.name.as_str());
+                node.set_toggled(Toggled::from(switch.on));
+                node
+            }
+            Control::Checkbox(checkbox) => {
+                let mut node = Node::new(Role::CheckBox);
+                node.set_label(checkbox.text.as_str());
+                node.set_toggled(Toggled::from(checkbox.ticked));
+                node
+            }
+            Control::Choice(choice) => {
+                let mut node = Node::new(Role::RadioButton);
+                node.set_label(choice.text.as_str());
+                node.set_toggled(Toggled::from(choice.chosen));
                 node
             }
             Control::Label(label) => {
@@ -159,15 +184,33 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node
             }
         };
-        node.set_bounds(Rect {
-            x0: area.left.into(),
-            y0: area.top.into(),
-            x1: area.right.into(),
-            y1: area.bottom.into(),
-        });
+        if control.is_enabled() {
+            node.add_action(Action::Click);
+            node.add_action(Action::Focus);
+        } else if !matches!(control, Control::Label(_)) {
+            node.set_disabled();
+        }
+        node.set_bounds(bounds(area));
         nodes.push((NodeId(number as u64), node));
     }
-    window.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    let mut children: Vec<_> = nodes.iter().map(|(id, _)| *id).collect();
+    // from the back, so the places of the others stay the same
+    for track in ui.tracks().iter().rev() {
+        let mut node = Node::new(Role::RadioGroup);
+        node.set_label(track.name.as_str());
+        node.set_bounds(bounds(track.area));
+        if !track.enabled {
+            node.set_disabled();
+        }
+        let id = NodeId(track.number as u64);
+        node.set_children(
+            children
+                .splice(track.choices.clone(), [id])
+                .collect::<Vec<_>>(),
+        );
+        nodes.push((id, node));
+    }
+    window.set_children(children);
     nodes.push((WINDOW, window));
     TreeUpdate {
         nodes,

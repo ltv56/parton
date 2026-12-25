@@ -1,18 +1,23 @@
 //! Looks at a window the way a screen reader does, with UI Automation, from another thread.
 
 use std::cell::RefCell;
+use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use parton_ui::{Accessibility, Button, Group, Label, Theme, Ui};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Picker, Switch, Theme, Ui};
+use windows::Win32::Foundation::{GENERIC_ALL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
+use windows::Win32::System::StationsAndDesktops::{CreateDesktopW, HDESK, SetThreadDesktop};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    TreeScope_Children, UIA_ButtonControlTypeId, UIA_InvokePatternId, UIA_TextControlTypeId,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On,
+    TreeScope_Children, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
+    UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_TextControlTypeId,
+    UIA_TogglePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,11 +25,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_GETOBJECT,
     WNDCLASSW, WS_POPUP,
 };
-use windows::core::w;
+use windows::core::{HSTRING, w};
 
 const ASKED: u32 = WM_APP;
 const RENAME: u32 = WM_APP + 1;
 const TAB: u32 = WM_APP + 2;
+const PICK: u32 = WM_APP + 3;
 
 struct App {
     ui: Ui<&'static str>,
@@ -64,12 +70,25 @@ unsafe extern "system" fn wnd_proc(
             with_app(|app| {
                 let saved = Group::row()
                     .with(Label::new("All is safe"))
-                    .with(Button::new("save", "Saved"));
+                    .with(Button::new("save", "Saved"))
+                    .with(Switch::new("backup", "Backup", true))
+                    .with(Checkbox::new("sound", "Sound", false));
                 app.ui.show(saved, Instant::now());
             });
         }
+        PICK => {
+            with_app(|app| {
+                let picker = Picker::new("Size", "large")
+                    .choice("small", "Small")
+                    .choice("large", "Large");
+                let row = Group::row()
+                    .with(Button::new("save", "Save"))
+                    .with(picker)
+                    .with(Button::new("cancel", "Cancel").enabled(false));
+                app.ui.show(row, Instant::now());
+            });
+        }
         TAB => {
-            // not in front of the window that the user works in, only inside this thread
             let _ = unsafe { SetFocus(Some(hwnd)) };
             with_app(|app| app.ui.focus_next(false));
         }
@@ -85,6 +104,20 @@ unsafe extern "system" fn wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+/// A desktop of its own for all tests here. On the one of the user a window that takes the focus would
+/// take the keyboard away from the window that the user works in.
+fn own_desktop() {
+    static DESKTOP: OnceLock<isize> = OnceLock::new();
+    let desktop = DESKTOP.get_or_init(|| {
+        let name = HSTRING::from(format!("parton-test-{}", std::process::id()));
+        let all = GENERIC_ALL.0;
+        // SAFETY: the name outlives the call. The desktop goes away with the process.
+        let made = unsafe { CreateDesktopW(&name, None, None, Default::default(), all, None) };
+        made.unwrap().0 as isize
+    });
+    unsafe { SetThreadDesktop(HDESK(*desktop as _)) }.unwrap();
+}
+
 /// A window that nobody sees, with two buttons.
 struct Window {
     hwnd: isize,
@@ -96,7 +129,9 @@ impl Window {
     fn new() -> Self {
         let (tell, hwnd) = channel();
         let (click, clicked) = channel();
+        own_desktop();
         let thread = std::thread::spawn(move || unsafe {
+            own_desktop();
             let class = WNDCLASSW {
                 lpfnWndProc: Some(wnd_proc),
                 lpszClassName: w!("PartonAccessibleTest"),
@@ -174,8 +209,15 @@ fn name(element: &IUIAutomationElement) -> String {
 
 /// The names of the controls in the window, and the controls.
 fn controls(client: &IUIAutomation, window: &Window) -> Vec<(String, IUIAutomationElement)> {
+    let root = unsafe { client.ElementFromHandle(window.hwnd()) };
+    inside(client, &root.unwrap())
+}
+
+fn inside(
+    client: &IUIAutomation,
+    root: &IUIAutomationElement,
+) -> Vec<(String, IUIAutomationElement)> {
     unsafe {
-        let root = client.ElementFromHandle(window.hwnd()).unwrap();
         let all = client.CreateTrueCondition().unwrap();
         let found = root.FindAll(TreeScope_Children, &all).unwrap();
         (0..found.Length().unwrap())
@@ -227,12 +269,63 @@ fn a_screen_reader_hears_of_a_new_text_and_a_button_that_went_away() {
     assert!(soon(|| name(&save) == "Saved"));
     let found = controls(&client, &window);
     let names: Vec<_> = found.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(names, ["All is safe", "Saved"]);
+    assert_eq!(names, ["All is safe", "Saved", "Backup", "Sound"]);
     let label = &found[0].1;
     unsafe {
         assert_eq!(label.CurrentControlType(), Ok(UIA_TextControlTypeId));
         assert!(!label.CurrentIsKeyboardFocusable().unwrap().as_bool());
+        let backup = &found[2].1;
+        let toggle: IUIAutomationTogglePattern =
+            backup.GetCurrentPatternAs(UIA_TogglePatternId).unwrap();
+        assert_eq!(toggle.CurrentToggleState(), Ok(ToggleState_On));
+        toggle.Toggle().unwrap();
+        let sound = &found[3].1;
+        assert_eq!(sound.CurrentControlType(), Ok(UIA_CheckBoxControlTypeId));
+        let toggle: IUIAutomationTogglePattern =
+            sound.GetCurrentPatternAs(UIA_TogglePatternId).unwrap();
+        assert_eq!(toggle.CurrentToggleState(), Ok(ToggleState_Off));
     }
+    let clicked = window.clicked.recv_timeout(Duration::from_secs(5));
+    assert_eq!(clicked, Ok("backup"));
+}
+
+#[test]
+fn a_screen_reader_finds_the_choices_in_their_picker() {
+    let (window, client) = (Window::new(), automation());
+    window.post(PICK);
+    let names = |found: &[(String, IUIAutomationElement)]| {
+        let names: Vec<_> = found.iter().map(|(name, _)| name.as_str()).collect();
+        names.join(" ")
+    };
+    assert!(soon(
+        || names(&controls(&client, &window)) == "Save Size Cancel"
+    ));
+    let all = controls(&client, &window);
+    let enabled = |at: usize| unsafe { all[at].1.CurrentIsEnabled().unwrap().as_bool() };
+    assert_eq!([0, 1, 2].map(enabled), [true, true, false]);
+    let picker = all[1].1.clone();
+    let choices = inside(&client, &picker);
+    assert_eq!(names(&choices), "Small Large");
+    let item = |at: usize| -> IUIAutomationSelectionItemPattern {
+        let choice = &choices[at].1;
+        unsafe {
+            assert_eq!(
+                choice.CurrentControlType(),
+                Ok(UIA_RadioButtonControlTypeId)
+            );
+            choice
+                .GetCurrentPatternAs(UIA_SelectionItemPatternId)
+                .unwrap()
+        }
+    };
+    let (small, large) = (item(0), item(1));
+    unsafe {
+        assert!(!small.CurrentIsSelected().unwrap().as_bool());
+        assert!(large.CurrentIsSelected().unwrap().as_bool());
+        small.Select().unwrap();
+    }
+    let clicked = window.clicked.recv_timeout(Duration::from_secs(5));
+    assert_eq!(clicked, Ok("small"));
 }
 
 #[test]

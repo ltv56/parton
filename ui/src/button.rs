@@ -4,6 +4,7 @@ pub struct Button<Id> {
     pub(crate) id: Id,
     pub(crate) text: String,
     pub(crate) main: bool,
+    pub(crate) enabled: bool,
 }
 
 impl<Id> Button<Id> {
@@ -14,7 +15,14 @@ impl<Id> Button<Id> {
             id,
             text: text.into(),
             main: false,
+            enabled: true,
         }
+    }
+
+    /// False when it can't be used now. It is there, but pale, and neither the mouse nor the keyboard reaches it.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     /// Makes it stand out. For the one button that the user most likely wants.

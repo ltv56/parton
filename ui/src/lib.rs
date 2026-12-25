@@ -6,16 +6,22 @@
 
 mod accessibility;
 mod button;
+mod checkbox;
 mod label;
 mod layout;
+mod picker;
 mod shadow;
+mod switch;
 mod theme;
 mod ui;
 
 pub use accessibility::{Accessibility, Answer, Events};
 pub use button::Button;
+pub use checkbox::Checkbox;
 pub use label::Label;
 pub use layout::{Area, Group, Item};
+pub use picker::Picker;
 pub use shadow::Shadow;
+pub use switch::Switch;
 pub use theme::{Color, Theme};
 pub use ui::Ui;

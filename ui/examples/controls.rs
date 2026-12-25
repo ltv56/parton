@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
-use parton_ui::{Accessibility, Button, Group, Label, Theme, Ui};
+use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Picker, Switch, Theme, Ui};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -21,7 +21,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VIRTUAL_KEY, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -29,9 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
     PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOZORDER,
     SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE,
+    WM_SYSCOLORCHANGE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{BOOL, Result, w};
 
@@ -42,7 +42,11 @@ const ASKED: u32 = WM_APP;
 enum Id {
     Save,
     Close,
-    Swap,
+    Dark,
+    Count,
+    Small,
+    Normal,
+    Large,
 }
 
 struct App {
@@ -50,6 +54,10 @@ struct App {
     ui: Ui<Id>,
     accessibility: Accessibility,
     saved: u32,
+    /// Which size of text is chosen.
+    size: Id,
+    /// The count is hidden.
+    uncounted: bool,
     /// The user wants light instead of dark, or dark instead of light.
     swapped: bool,
 }
@@ -66,6 +74,8 @@ impl App {
             ui: Ui::new(theme()),
             accessibility: Accessibility::new(hwnd.0, ASKED),
             saved: 0,
+            size: Id::Normal,
+            uncounted: false,
             swapped: false,
         };
         app.show();
@@ -76,24 +86,32 @@ impl App {
     fn show(&mut self) {
         let close = match self.saved {
             0 => "Close".into(),
+            _ if self.uncounted => "Close".into(),
             count => format!("Close ({count} saved)"),
         };
         let look = Group::column()
             .gap(2.0)
             .fill()
-            .with(Label::new("Look"))
-            .with(Label::new("Light or dark, as you chose it in the settings of Windows").quiet());
-        let look = Group::row()
-            .card()
-            .gap(24.0)
-            .with(look)
-            .with(Button::new(Id::Swap, "Swap"));
+            .with(Label::new("Dark window"))
+            .with(Label::new("It starts with what you chose in the settings of Windows").quiet());
+        let look = Group::row().card().gap(24.0).with(look).with(Switch::new(
+            Id::Dark,
+            "Dark window",
+            self.ui.theme().is_dark(),
+        ));
+        let count = Checkbox::new(Id::Count, "Count how often I save", !self.uncounted);
+        let size = Picker::new("Size of the text", self.size)
+            .choice(Id::Small, "Small")
+            .choice(Id::Normal, "Normal")
+            .choice(Id::Large, "Large");
         let content = Group::column()
             .padding(24.0)
             .gap(12.0)
             .with(Button::new(Id::Save, "Save changes").main())
             .with(Button::new(Id::Close, close))
-            .with(look);
+            .with(look)
+            .with(count)
+            .with(size);
         self.ui.show(content, Instant::now());
     }
 
@@ -137,7 +155,14 @@ fn follow_theme(hwnd: HWND) {
             (_, true) => Theme::dark(),
             (theme, false) => theme,
         };
+        let font_size = match app.size {
+            Id::Small => 12.5,
+            Id::Large => 18.0,
+            _ => theme.font_size,
+        };
+        let theme = Theme { font_size, ..theme };
         app.ui.set_theme(theme, Instant::now());
+        app.show();
         app.ui.theme().is_dark()
     });
     if let Some(dark) = dark {
@@ -172,7 +197,17 @@ fn clicked(hwnd: HWND, id: Id) {
                 app.show();
             });
         }
-        Id::Swap => {
+        Id::Small | Id::Normal | Id::Large => {
+            with_app(|app| app.size = id);
+            follow_theme(hwnd);
+        }
+        Id::Count => {
+            with_app(|app| {
+                app.uncounted = !app.uncounted;
+                app.show();
+            });
+        }
+        Id::Dark => {
             with_app(|app| app.swapped = !app.swapped);
             follow_theme(hwnd);
         }
@@ -193,6 +228,12 @@ fn key(hwnd: HWND, key: VIRTUAL_KEY, repeated: bool) -> bool {
         VK_RETURN | VK_SPACE if repeated => {}
         VK_RETURN | VK_SPACE => {
             if let Some(id) = with_app(|app| app.ui.press_focused(Instant::now())).flatten() {
+                clicked(hwnd, id);
+            }
+        }
+        VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => {
+            let back = key == VK_LEFT || key == VK_UP;
+            if let Some(id) = with_app(|app| app.ui.choose_next(back)).flatten() {
                 clicked(hwnd, id);
             }
         }
@@ -276,6 +317,9 @@ unsafe extern "system" fn wnd_proc(
             if !key(hwnd, VIRTUAL_KEY(wparam.0 as u16), repeated) {
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
+        }
+        WM_SETFOCUS | WM_KILLFOCUS => {
+            with_app(|app| app.ui.set_active(msg == WM_SETFOCUS));
         }
         WM_GETOBJECT => {
             let answer = with_app(|app| app.accessibility.answer(&app.ui, wparam.0, lparam.0));
@@ -363,7 +407,7 @@ fn main() -> Result<()> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (420.0 * scale) as i32,
-            (260.0 * scale) as i32,
+            (360.0 * scale) as i32,
             None,
             None,
             Some(instance),

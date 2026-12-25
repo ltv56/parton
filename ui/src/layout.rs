@@ -1,7 +1,9 @@
+use parton::Motion;
 use taffy::prelude::*;
-use taffy::{LayoutInput, LayoutOutput};
+use taffy::{LayoutInput, LayoutOutput, TaffyResult};
 
-use crate::{Button, Label};
+use crate::picker::{self, Choice, Track};
+use crate::{Button, Checkbox, Label, Picker, Switch};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -12,16 +14,21 @@ pub struct Area {
     pub bottom: f32,
 }
 
-/// Something to show: a [`Button`], a [`Label`] or a [`Group`].
+/// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Picker`], a [`Label`] or a
+/// [`Group`].
 pub struct Item<Id>(What<Id>);
 
 enum What<Id> {
     Control(Control<Id>),
+    Picker(Picker<Id>),
     Group(Group<Id>),
 }
 
 pub(crate) enum Control<Id> {
     Button(Button<Id>),
+    Switch(Switch<Id>),
+    Checkbox(Checkbox<Id>),
+    Choice(Choice<Id>),
     Label(Label),
 }
 
@@ -45,6 +52,13 @@ pub(crate) struct Layout {
 enum Kind {
     Control(usize),
     Card,
+    Track,
+}
+
+/// What there is to show, in the order of the app.
+pub(crate) struct Content<Id> {
+    pub(crate) controls: Vec<Control<Id>>,
+    pub(crate) tracks: Vec<Track>,
 }
 
 #[derive(Default)]
@@ -52,6 +66,7 @@ pub(crate) struct Places {
     pub(crate) controls: Vec<Area>,
     /// One that is on another comes after it.
     pub(crate) cards: Vec<Area>,
+    pub(crate) tracks: Vec<Area>,
 }
 
 impl Area {
@@ -133,6 +148,24 @@ impl<Id> From<Button<Id>> for Item<Id> {
     }
 }
 
+impl<Id> From<Switch<Id>> for Item<Id> {
+    fn from(switch: Switch<Id>) -> Self {
+        Self(What::Control(Control::Switch(switch)))
+    }
+}
+
+impl<Id> From<Checkbox<Id>> for Item<Id> {
+    fn from(checkbox: Checkbox<Id>) -> Self {
+        Self(What::Control(Control::Checkbox(checkbox)))
+    }
+}
+
+impl<Id> From<Picker<Id>> for Item<Id> {
+    fn from(picker: Picker<Id>) -> Self {
+        Self(What::Picker(picker))
+    }
+}
+
 impl<Id> From<Label> for Item<Id> {
     fn from(label: Label) -> Self {
         Self(What::Control(Control::Label(label)))
@@ -146,16 +179,18 @@ impl<Id> From<Group<Id>> for Item<Id> {
 }
 
 impl Layout {
-    /// Also returns the controls in `content`, in their order.
-    pub(crate) fn new<Id>(content: Item<Id>) -> (Self, Vec<Control<Id>>) {
+    pub(crate) fn new<Id: PartialEq>(content: Item<Id>) -> (Self, Content<Id>) {
         let mut tree = TaffyTree::new();
         // Whole units are not whole pixels on most screens. The drawing takes care of that.
         tree.disable_rounding();
-        let mut controls = Vec::new();
-        let content = node(&mut tree, content, true, &mut controls);
+        let mut found = Content {
+            controls: Vec::new(),
+            tracks: Vec::new(),
+        };
+        let content = node(&mut tree, content, true, &mut found);
         let window = tree.new_with_children(Group::<Id>::column().style(), &[content]);
         let window = window.expect(OURS);
-        (Self { tree, window }, controls)
+        (Self { tree, window }, found)
     }
 
     /// `measure` gets the number of a control and how wide it can be, and tells how large it wants to be.
@@ -216,11 +251,30 @@ impl Layout {
         match self.tree.get_node_context(node) {
             Some(Kind::Control(_)) => places.controls.push(area),
             Some(Kind::Card) => places.cards.push(area),
+            Some(Kind::Track) => places.tracks.push(area),
             None => {}
         }
         for child in self.tree.children(node).expect(OURS) {
             self.collect(child, (left, top), places);
         }
+    }
+}
+
+fn leaf<Id>(
+    tree: &mut TaffyTree<Kind>,
+    style: Style,
+    control: Control<Id>,
+    found: &mut Content<Id>,
+) -> TaffyResult<NodeId> {
+    found.controls.push(control);
+    tree.new_leaf_with_context(style, Kind::Control(found.controls.len() - 1))
+}
+
+/// As wide as it needs, also in a column.
+fn no_wider(in_column: bool) -> Style {
+    Style {
+        align_self: in_column.then_some(AlignSelf::START),
+        ..Default::default()
     }
 }
 
@@ -238,32 +292,65 @@ fn room(fill: bool) -> Style {
 /// Taffy only fails for a node of another tree.
 const OURS: &str = "the node is from this tree";
 
-fn node<Id>(
+fn node<Id: PartialEq>(
     tree: &mut TaffyTree<Kind>,
     item: Item<Id>,
     in_column: bool,
-    controls: &mut Vec<Control<Id>>,
+    found: &mut Content<Id>,
 ) -> NodeId {
     let made = match item.0 {
         What::Control(control) => {
             let style = match &control {
-                Control::Button(_) => Style {
-                    // as wide as its text, also in a column
-                    align_self: in_column.then_some(AlignSelf::START),
-                    ..Default::default()
-                },
                 Control::Label(label) => room(label.fill),
+                _ => no_wider(in_column),
             };
-            controls.push(control);
-            tree.new_leaf_with_context(style, Kind::Control(controls.len() - 1))
+            leaf(tree, style, control, found)
+        }
+        What::Picker(picker) => {
+            let first = found.controls.len();
+            let mut chosen = None;
+            let mut choices = Vec::new();
+            for (at, (id, text)) in picker.choices.into_iter().enumerate() {
+                let is_chosen = id == picker.chosen;
+                if is_chosen {
+                    chosen = Some(at);
+                }
+                let choice = Choice {
+                    id,
+                    text,
+                    chosen: is_chosen,
+                    enabled: picker.enabled,
+                };
+                let style = Style {
+                    flex_shrink: 0.0,
+                    ..Default::default()
+                };
+                let made = leaf(tree, style, Control::Choice(choice), found);
+                choices.push(made.expect(OURS));
+            }
+            found.tracks.push(Track {
+                name: picker.name,
+                enabled: picker.enabled,
+                choices: first..found.controls.len(),
+                chosen,
+                number: 0,
+                area: Area::default(),
+                at: Motion::new(chosen.unwrap_or(0) as f32),
+            });
+            let style = Style {
+                padding: length(picker::GAP),
+                flex_shrink: 0.0,
+                ..no_wider(in_column)
+            };
+            let made = tree.new_with_children(style, &choices).expect(OURS);
+            tree.set_node_context(made, Some(Kind::Track))
+                .map(|()| made)
         }
         What::Group(group) => {
             let style = group.style();
             let column = group.direction == FlexDirection::Column;
             let items = group.items.into_iter();
-            let items: Vec<_> = items
-                .map(|item| node(tree, item, column, controls))
-                .collect();
+            let items: Vec<_> = items.map(|item| node(tree, item, column, found)).collect();
             let made = tree.new_with_children(style, &items);
             if group.card {
                 let made = made.as_ref().expect(OURS);
