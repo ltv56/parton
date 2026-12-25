@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
-use parton_ui::{Accessibility, Button, Group, Label, Switch, Theme, Ui};
+use parton_ui::{Accessibility, Button, Checkbox, Group, Label, Switch, Theme, Ui};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -43,6 +43,7 @@ enum Id {
     Save,
     Close,
     Dark,
+    Count,
 }
 
 struct App {
@@ -50,6 +51,8 @@ struct App {
     ui: Ui<Id>,
     accessibility: Accessibility,
     saved: u32,
+    /// The count is hidden.
+    uncounted: bool,
     /// The user wants light instead of dark, or dark instead of light.
     swapped: bool,
 }
@@ -66,6 +69,7 @@ impl App {
             ui: Ui::new(theme()),
             accessibility: Accessibility::new(hwnd.0, ASKED),
             saved: 0,
+            uncounted: false,
             swapped: false,
         };
         app.show();
@@ -76,6 +80,7 @@ impl App {
     fn show(&mut self) {
         let close = match self.saved {
             0 => "Close".into(),
+            _ if self.uncounted => "Close".into(),
             count => format!("Close ({count} saved)"),
         };
         let look = Group::column()
@@ -88,12 +93,14 @@ impl App {
             "Dark window",
             self.ui.theme().is_dark(),
         ));
+        let count = Checkbox::new(Id::Count, "Count how often I save", !self.uncounted);
         let content = Group::column()
             .padding(24.0)
             .gap(12.0)
             .with(Button::new(Id::Save, "Save changes").main())
             .with(Button::new(Id::Close, close))
-            .with(look);
+            .with(look)
+            .with(count);
         self.ui.show(content, Instant::now());
     }
 
@@ -170,6 +177,12 @@ fn clicked(hwnd: HWND, id: Id) {
         Id::Save => {
             with_app(|app| {
                 app.saved += 1;
+                app.show();
+            });
+        }
+        Id::Count => {
+            with_app(|app| {
+                app.uncounted = !app.uncounted;
                 app.show();
             });
         }
@@ -364,7 +377,7 @@ fn main() -> Result<()> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (420.0 * scale) as i32,
-            (260.0 * scale) as i32,
+            (310.0 * scale) as i32,
             None,
             None,
             Some(instance),

@@ -1,7 +1,7 @@
 use taffy::prelude::*;
 use taffy::{LayoutInput, LayoutOutput};
 
-use crate::{Button, Label, Switch};
+use crate::{Button, Checkbox, Label, Switch};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -12,7 +12,7 @@ pub struct Area {
     pub bottom: f32,
 }
 
-/// Something to show: a [`Button`], a [`Switch`], a [`Label`] or a [`Group`].
+/// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Label`] or a [`Group`].
 pub struct Item<Id>(What<Id>);
 
 enum What<Id> {
@@ -23,6 +23,7 @@ enum What<Id> {
 pub(crate) enum Control<Id> {
     Button(Button<Id>),
     Switch(Switch<Id>),
+    Checkbox(Checkbox<Id>),
     Label(Label),
 }
 
@@ -140,6 +141,12 @@ impl<Id> From<Switch<Id>> for Item<Id> {
     }
 }
 
+impl<Id> From<Checkbox<Id>> for Item<Id> {
+    fn from(checkbox: Checkbox<Id>) -> Self {
+        Self(What::Control(Control::Checkbox(checkbox)))
+    }
+}
+
 impl<Id> From<Label> for Item<Id> {
     fn from(label: Label) -> Self {
         Self(What::Control(Control::Label(label)))
@@ -254,7 +261,7 @@ fn node<Id>(
     let made = match item.0 {
         What::Control(control) => {
             let style = match &control {
-                Control::Button(_) | Control::Switch(_) => Style {
+                Control::Button(_) | Control::Switch(_) | Control::Checkbox(_) => Style {
                     // as wide as it needs, also in a column
                     align_self: in_column.then_some(AlignSelf::START),
                     ..Default::default()

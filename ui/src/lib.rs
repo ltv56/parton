@@ -6,6 +6,7 @@
 
 mod accessibility;
 mod button;
+mod checkbox;
 mod label;
 mod layout;
 mod shadow;
@@ -15,6 +16,7 @@ mod ui;
 
 pub use accessibility::{Accessibility, Answer, Events};
 pub use button::Button;
+pub use checkbox::Checkbox;
 pub use label::Label;
 pub use layout::{Area, Group, Item};
 pub use shadow::Shadow;

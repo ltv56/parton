@@ -48,6 +48,8 @@ pub struct Theme {
     pub on_accent_hover: Color,
     /// Under the main button.
     pub main_shadows: Vec<Shadow>,
+    /// Inside a box that is not ticked.
+    pub field: Color,
     /// Behind the knob of a switch that is off, and the knob. When it is on, they have the colours of the
     /// main button.
     pub track: Color,
@@ -150,6 +152,7 @@ impl Theme {
             accent_hover: Color::rgb(0x2553D6),
             on_accent_hover: Color::rgb(0xFFFFFF),
             main_shadows: glow(0x2F62F0),
+            field: Color::rgb(0xF3F2F5),
             track: Color::rgb(0xD3D2DA),
             focus: Color::rgb(0x17171B),
             ..Self::dark()
@@ -173,6 +176,7 @@ impl Theme {
             accent_hover: system_color(COLOR_BTNFACE),
             on_accent_hover: system_color(COLOR_BTNTEXT),
             main_shadows: Vec::new(),
+            field: system_color(COLOR_WINDOW),
             track: system_color(COLOR_BTNFACE),
             knob: system_color(COLOR_BTNTEXT),
             knob_shadows: Vec::new(),
@@ -209,6 +213,7 @@ impl Theme {
             accent_hover: Color::rgb(0x7295F8),
             on_accent_hover: Color::rgb(0x0C0C10),
             main_shadows: glow(0x5A85F8),
+            field: Color::rgb(0x17171A),
             track: Color::rgb(0x46464F),
             knob: Color::rgb(0xFFFFFF),
             knob_shadows: vec![Shadow {

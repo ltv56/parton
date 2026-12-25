@@ -15,7 +15,7 @@ use windows_text::{FontWeight, TextFormat, TextLayout, Trimming, WordWrapping};
 use crate::accessibility::{CLICK, FOCUS};
 use crate::layout::{Control, Layout};
 use crate::shadow::{Shadows, scale};
-use crate::{Area, Button, Item, Label, Switch, Theme, switch};
+use crate::{Area, Button, Checkbox, Item, Label, Switch, Theme, checkbox, switch};
 
 const SIDE: f32 = 15.0;
 /// Wider than any screen, so a text stays on one line.
@@ -153,8 +153,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         for (shown, area) in self.shown.iter_mut().zip(places.controls) {
             shown.area = area;
             // It may have been asked about another width last.
-            if let Control::Label(_) = shown.control {
-                shown.text.set_max_size(area.right - area.left, ONE_LINE);
+            let width = area.right - area.left;
+            match shown.control {
+                Control::Label(_) => shown.text.set_max_size(width, ONE_LINE),
+                Control::Checkbox(_) => {
+                    let width = (width - checkbox::TEXT).max(0.0);
+                    shown.text.set_max_size(width, ONE_LINE);
+                }
+                Control::Button(_) | Control::Switch(_) => {}
             }
         }
         self.cards = places.cards;
@@ -361,26 +367,27 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         for card in &self.cards {
             self.draw_card(*card, target)?;
         }
+        let (theme, shadows) = (&self.theme, &self.shadows);
         for shown in &self.shown {
+            let focused =
+                self.focus_shown && self.focus.is_some() && self.focus.as_ref() == shown.id();
+            let (area, look) = (sharp(shown.area, target), &shown.look);
             match &shown.control {
                 Control::Button(button) => {
-                    let focused = self.focus_shown && self.focus.as_ref() == Some(&button.id);
                     if button.main {
-                        let shape = sharp(shown.area, target);
-                        for shadow in &self.theme.main_shadows {
-                            let radius = self.theme.button_radius;
-                            self.shadows.draw(target, shape, radius, *shadow)?;
+                        for shadow in &theme.main_shadows {
+                            shadows.draw(target, area, theme.button_radius, *shadow)?;
                         }
                     }
-                    shown.draw_button(button, target, &self.theme, focused, now)?;
+                    shown.draw_button(button, target, theme, focused, now)?;
                 }
-                Control::Switch(switch) => {
-                    let focused = self.focus_shown && self.focus.as_ref() == Some(&switch.id);
-                    let (area, theme) = (sharp(shown.area, target), &self.theme);
-                    let (look, shadows) = (&shown.look, &self.shadows);
+                Control::Switch(_) => {
                     switch::draw(area, look, focused, target, theme, shadows, now)?;
                 }
-                Control::Label(label) => shown.draw_label(label, target, &self.theme)?,
+                Control::Checkbox(_) => {
+                    checkbox::draw(area, &shown.text, look, focused, target, theme, now)?;
+                }
+                Control::Label(label) => shown.draw_label(label, target, theme)?,
             }
         }
         let moving = self.shown.iter().any(|shown| shown.look.is_moving(now));
@@ -471,12 +478,17 @@ impl<Id> Control<Id> {
         match self {
             Control::Button(button) => Some(&button.id),
             Control::Switch(switch) => Some(&switch.id),
+            Control::Checkbox(checkbox) => Some(&checkbox.id),
             Control::Label(_) => None,
         }
     }
 
     fn is_on(&self) -> bool {
-        matches!(self, Control::Switch(Switch { on: true, .. }))
+        match self {
+            Control::Switch(Switch { on, .. }) => *on,
+            Control::Checkbox(Checkbox { ticked, .. }) => *ticked,
+            _ => false,
+        }
     }
 }
 
@@ -488,15 +500,22 @@ impl<Id> Shown<Id> {
     /// How large it wants to be when it can be as wide as `room`. The width is a whole number, so the left
     /// edge of the next one is sharp too.
     fn measure(&mut self, room: f32, theme: &Theme) -> (f32, f32) {
-        let label = match &self.control {
+        match &self.control {
             Control::Button(_) => {
                 let width = self.text.metrics().width.ceil() + 2.0 * SIDE;
-                return (width, theme.button_height);
+                (width, theme.button_height)
             }
-            Control::Switch(_) => return switch::SIZE,
-            Control::Label(label) => label,
-        };
-        let least = if label.one_line {
+            Control::Switch(_) => switch::SIZE,
+            Control::Checkbox(_) => {
+                let (width, height) = self.measure_text(room - checkbox::TEXT, false);
+                (width + checkbox::TEXT, height.max(checkbox::HEIGHT))
+            }
+            Control::Label(label) => self.measure_text(room, label.one_line),
+        }
+    }
+
+    fn measure_text(&mut self, room: f32, one_line: bool) -> (f32, f32) {
+        let least = if one_line {
             0.0
         } else {
             // SAFETY: it only asks.
@@ -597,6 +616,7 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
             (button.text.as_str(), theme.font_size, weight, true)
         }
         Control::Switch(_) => ("", theme.font_size, 400, true),
+        Control::Checkbox(checkbox) => (checkbox.text.as_str(), theme.font_size, 400, false),
         Control::Label(label) => {
             let (size, weight) = if label.title {
                 (theme.title_size, 600)
@@ -662,7 +682,7 @@ pub(crate) fn draw_border(
 }
 
 /// The same shape, `out` larger on every side.
-fn grown(shape: &D2D1_ROUNDED_RECT, out: f32) -> D2D1_ROUNDED_RECT {
+pub(crate) fn grown(shape: &D2D1_ROUNDED_RECT, out: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
             left: shape.rect.left - out,

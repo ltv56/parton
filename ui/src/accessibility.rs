@@ -157,6 +157,12 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node.set_toggled(Toggled::from(switch.on));
                 node
             }
+            Control::Checkbox(checkbox) => {
+                let mut node = Node::new(Role::CheckBox);
+                node.set_label(checkbox.text.as_str());
+                node.set_toggled(Toggled::from(checkbox.ticked));
+                node
+            }
             Control::Label(label) => {
                 let mut node = Node::new(Role::Label);
                 node.set_value(label.text.as_str());
