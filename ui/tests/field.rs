@@ -400,7 +400,7 @@ fn a_hint_is_there_until_something_is_written() {
     let theme = Theme {
         field: Color::rgb(0),
         on_window: Color::rgb(0xFF0000),
-        quiet: Color::rgb(0x0000FF),
+        hint: Color::rgb(0x0000FF),
         ..Theme::dark()
     };
     app.ui.set_theme(theme, Instant::now());
@@ -423,6 +423,14 @@ fn a_hint_is_there_until_something_is_written() {
     assert_eq!(seen(), 0x0000FF);
     show(&mut app, "");
     assert_eq!(seen(), 0);
+}
+
+#[test]
+fn a_hint_does_not_look_like_a_text() {
+    for theme in [Theme::light(), Theme::dark(), Theme::contrast()] {
+        assert_ne!(theme.hint, theme.on_window);
+        assert_ne!(theme.hint, theme.field);
+    }
 }
 
 #[test]

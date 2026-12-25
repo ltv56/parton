@@ -260,7 +260,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
     }
 
     fn style(&mut self, theme: &Theme, dpi: u32) -> Rc<Style> {
-        let colors = [theme.on_window, theme.quiet, theme.field];
+        let colors = [theme.on_window, theme.hint, theme.field];
         let source = (theme.font.clone(), theme.font_size, dpi, colors);
         if let Some((style, from)) = &self.style
             && *from == source
@@ -601,7 +601,7 @@ impl Style {
                 font,
                 line: metrics.tmHeight.max(1),
                 ink: both(theme.on_window),
-                hint: both(theme.quiet),
+                hint: both(theme.hint),
                 paper,
                 brush: CreateSolidBrush(paper),
             }
