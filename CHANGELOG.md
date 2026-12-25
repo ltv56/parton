@@ -8,5 +8,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `Surface` draws opaque windows with Direct2D on the CPU, without a graphics driver.
 - `LayeredSurface` draws windows with see-through parts, and fades them.
-- `Motion` moves a number to a target over time, for fades and slides.
+- `Motion` moves a number to a target over time, for fades and slides. It can change its target halfway without a jerk.
 - Two examples: an ordinary window and an overlay.

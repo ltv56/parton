@@ -47,6 +47,8 @@ const LINE_MS: u32 = 3000;
 const FADE: usize = 2;
 const FRAME_MS: u32 = 16;
 const FADE_IN: Duration = Duration::from_millis(250);
+const FADE_DRAG: Duration = Duration::from_millis(400);
+const DRAGGED: f32 = 0.6;
 const REDRAW: u32 = WM_APP;
 
 const LINES: [&str; 4] = [
@@ -220,6 +222,14 @@ fn start_timer(hwnd: HWND, id: usize, ms: u32) {
     }
 }
 
+/// The bar is fainter while it is dragged. Grabbing or dropping it can come in the middle of a fade.
+fn fade_to(hwnd: HWND, app: &App, target: f32) {
+    let mut opacity = app.opacity.get();
+    opacity.spring_to(target, FADE_DRAG, Instant::now());
+    app.opacity.set(opacity);
+    start_timer(hwnd, FADE, FRAME_MS);
+}
+
 fn drag(hwnd: HWND, grab: (i32, i32), mouse: (i32, i32)) {
     let mut bar = RECT::default();
     unsafe {
@@ -291,6 +301,7 @@ unsafe extern "system" fn wnd_proc(
             if let Some(app) = app() {
                 app.grab.set(Some(mouse(lparam)));
                 unsafe { SetCapture(hwnd) };
+                fade_to(hwnd, &app, DRAGGED);
             }
             LRESULT(0)
         }
@@ -308,6 +319,7 @@ unsafe extern "system" fn wnd_proc(
         WM_CAPTURECHANGED => {
             if let Some(app) = app() {
                 app.grab.set(None);
+                fade_to(hwnd, &app, 1.0);
             }
             // the DPI may have changed on the way
             let _ = unsafe { PostMessageW(Some(hwnd), REDRAW, WPARAM(0), LPARAM(0)) };
