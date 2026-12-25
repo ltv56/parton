@@ -18,12 +18,17 @@ const GLOW: f32 = 4.0;
 #[derive(Clone, Debug)]
 pub struct Field<Id> {
     pub(crate) id: Id,
+    pub(crate) name: String,
 }
 
 impl<Id> Field<Id> {
-    /// `id` is how the app knows it from the others, so no two may have the same.
-    pub fn new(id: Id) -> Self {
-        Self { id }
+    /// `id` is how the app knows it from the others, so no two may have the same. `name` is for screen readers:
+    /// most often it is the text of the label next to it.
+    pub fn new(id: Id, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+        }
     }
 }
 

@@ -19,8 +19,8 @@ use crate::picker::{self, Choice, Track};
 use crate::shadow::{Shadows, scale};
 use crate::tip::Tip;
 use crate::{
-    Area, Button, Checkbox, Item, Label, Shadow, Slider, Switch, Theme, checkbox, field, progress,
-    slider, switch,
+    Area, Button, Checkbox, Field, Item, Label, Shadow, Slider, Switch, Theme, checkbox, field,
+    progress, slider, switch,
 };
 
 const SIDE: f32 = 15.0;
@@ -358,7 +358,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.slide();
         let clicked = self.over().filter(|over| self.held.as_ref() == Some(*over));
         // A click into a field only puts the keyboard there.
-        let clicked = clicked.filter(|id| !self.fields().any(|(field, _)| field == *id));
+        let clicked = clicked.filter(|id| !self.fields().any(|(field, _)| field.id == **id));
         let clicked = clicked.cloned();
         self.held = None;
         self.follow_mouse(now);
@@ -516,9 +516,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         next
     }
 
-    pub(crate) fn fields(&self) -> impl Iterator<Item = (&Id, Area)> {
+    pub(crate) fn fields(&self) -> impl Iterator<Item = (&Field<Id>, Area)> {
         self.shown.iter().filter_map(|shown| match &shown.control {
-            Control::Field(field) => Some((&field.id, shown.area)),
+            Control::Field(field) => Some((field, shown.area)),
             _ => None,
         })
     }

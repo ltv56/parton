@@ -127,7 +127,7 @@ impl App {
         let mut hello = Group::row()
             .gap(16.0)
             .with(Label::new("Your name").one_line())
-            .with(Field::new(Id::Name));
+            .with(Field::new(Id::Name, "Your name"));
         if !name.is_empty() {
             hello = hello.with(Label::new(format!("Hi, {name}!")).one_line());
         }

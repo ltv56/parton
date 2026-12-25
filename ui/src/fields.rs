@@ -75,6 +75,9 @@ struct Input {
     parent: HWND,
     host: Cell<HWND>,
     edit: Cell<HWND>,
+    /// Nobody sees it. Windows takes the name of an edit control from the text before it.
+    label: Cell<HWND>,
+    name: RefCell<String>,
     /// The window procedure that it had before.
     procedure: Cell<WNDPROC>,
     /// The text until the edit control is there.
@@ -131,25 +134,29 @@ impl<Id: Clone + PartialEq> Fields<Id> {
     pub fn update(&mut self, ui: &mut Ui<Id>) -> Option<FieldChanges> {
         self.listen(ui);
         let mut changes = Vec::new();
-        let wanted: Vec<_> = ui.fields().map(|(id, area)| (id.clone(), area)).collect();
+        let wanted: Vec<_> = ui.fields().map(|(field, at)| (field.clone(), at)).collect();
         let (gone, stay) = std::mem::take(&mut self.inputs)
             .into_iter()
-            .partition(|(id, _)| !wanted.iter().any(|(wanted, _)| wanted == id));
+            .partition(|(id, _)| !wanted.iter().any(|(field, _)| field.id == *id));
         self.inputs = stay;
         // SAFETY: a window that is gone gives 0.
         let dpi = unsafe { GetDpiForWindow(self.window) }.max(1);
         let style = self.style(ui.theme(), dpi);
-        for (id, area) in &wanted {
-            let input = self.input(id);
+        for (field, area) in &wanted {
+            let input = self.input(&field.id);
             let place = place(*area, dpi as f32 / 96.0, style.line);
             let old = input.style.borrow().clone();
             let same = old.is_some_and(|old| Rc::ptr_eq(&old, &style));
+            let same = same && *input.name.borrow() == field.name;
             if !same || input.placed.get() != place {
+                input.name.replace(field.name.clone());
                 changes.push(Change::Place(input, place, style.clone()));
             }
         }
-        let focus = wanted.iter().find(|(id, _)| ui.focus() == Some(id));
-        let focus = focus.map(|(id, _)| self.input(id));
+        let focus = wanted
+            .iter()
+            .find(|(field, _)| ui.focus() == Some(&field.id));
+        let focus = focus.map(|(field, _)| self.input(&field.id));
         // SAFETY: it only asks.
         let now = unsafe { GetFocus() };
         let ours = !now.is_invalid()
@@ -193,6 +200,8 @@ impl<Id: Clone + PartialEq> Fields<Id> {
             parent: self.window,
             host: Cell::default(),
             edit: Cell::default(),
+            label: Cell::default(),
+            name: RefCell::default(),
             procedure: Cell::new(None),
             text: RefCell::default(),
             quiet: Cell::new(false),
@@ -287,6 +296,8 @@ impl Input {
                 let both = WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize);
                 SendMessageW(edit, EM_SETMARGINS, Some(both), Some(LPARAM(0)));
             }
+            let name = HSTRING::from(self.name.borrow().as_str());
+            let _ = SetWindowTextW(self.label.get(), &name);
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
             let _ = SetWindowPos(host, None, place.left, place.top, width, height, flags);
             let _ = ShowWindow(host, SW_SHOWNA);
@@ -320,6 +331,22 @@ impl Input {
                 // The window of the app is gone, so nobody writes here any more.
                 return;
             };
+            let label = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WS_CHILD,
+                0,
+                0,
+                0,
+                0,
+                Some(host),
+                None,
+                Some(instance()),
+                None,
+            );
+            // without it only the name is missing
+            self.label.set(label.unwrap_or_default());
             let text = HSTRING::from(self.text.take());
             let edit = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
@@ -551,6 +578,7 @@ unsafe extern "system" fn host_procedure(
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 input.host.set(HWND::default());
                 input.edit.set(HWND::default());
+                input.label.set(HWND::default());
                 drop(Rc::from_raw(own));
             }
             _ => {}

@@ -6,7 +6,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use parton_ui::{
-    Accessibility, Button, Checkbox, Group, Label, Picker, Progress, Slider, Switch, Theme, Ui,
+    Accessibility, Button, Checkbox, Field, Fields, Group, Label, Picker, Progress, Slider, Switch,
+    Theme, Ui,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
@@ -16,16 +17,16 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement6,
     IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTogglePattern, IUIAutomationValuePattern, ToggleState_Off, ToggleState_On,
-    TreeScope_Children, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
-    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
-    UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_TextControlTypeId,
-    UIA_TogglePatternId, UIA_ValuePatternId,
+    TreeScope_Children, TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
+    UIA_EditControlTypeId, UIA_InvokePatternId, UIA_ProgressBarControlTypeId,
+    UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId, UIA_SelectionItemPatternId,
+    UIA_SliderControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_GETOBJECT,
-    WNDCLASSW, WS_POPUP,
+    PostQuitMessage, RegisterClassW, SW_SHOW, ShowWindow, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+    WM_DESTROY, WM_GETOBJECT, WNDCLASSW, WS_POPUP,
 };
 use windows::core::{Interface, w};
 
@@ -38,10 +39,12 @@ const RENAME: u32 = WM_APP + 1;
 const TAB: u32 = WM_APP + 2;
 const PICK: u32 = WM_APP + 3;
 const SLIDE: u32 = WM_APP + 4;
+const WRITE: u32 = WM_APP + 5;
 
 struct App {
     ui: Ui<&'static str>,
     accessibility: Accessibility,
+    fields: Fields<&'static str>,
     clicked: Sender<&'static str>,
 }
 
@@ -112,6 +115,18 @@ unsafe extern "system" fn wnd_proc(
                 app.ui.show(column, Instant::now());
             });
         }
+        WRITE => {
+            // Windows does not tell about a window in one that is hidden.
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+            with_app(|app| {
+                let row = Group::row()
+                    .with(Button::new("save", "Save"))
+                    .with(Field::new("name", "Your name"))
+                    .with(Button::new("cancel", "Cancel"));
+                app.ui.show(row, Instant::now());
+                app.fields.set_text(&"name", "Ann");
+            });
+        }
         TAB => {
             let _ = unsafe { SetFocus(Some(hwnd)) };
             with_app(|app| app.ui.focus_next(false));
@@ -121,6 +136,9 @@ unsafe extern "system" fn wnd_proc(
             unsafe { PostQuitMessage(0) };
         }
         _ => {}
+    }
+    if let Some(changes) = with_app(|app| app.fields.update(&mut app.ui)).flatten() {
+        changes.apply();
     }
     if let Some(events) = with_app(|app| app.accessibility.update(&app.ui)).flatten() {
         events.raise();
@@ -173,6 +191,7 @@ impl Window {
             APP.set(Some(App {
                 ui,
                 accessibility: Accessibility::new(hwnd.0, ASKED),
+                fields: Fields::new(hwnd.0),
                 clicked: click,
             }));
             tell.send(hwnd.0 as isize).unwrap();
@@ -377,6 +396,33 @@ fn a_screen_reader_moves_a_slider_and_reads_a_progress() {
         window.post(SLIDE);
         unsafe { range.CurrentValue() == Ok(45.0) }
     }));
+}
+
+#[test]
+fn a_screen_reader_reads_and_writes_a_field() {
+    let (window, client) = (Window::new(), automation());
+    window.post(WRITE);
+    let field = || unsafe {
+        let root = client.ElementFromHandle(window.hwnd()).unwrap();
+        let all = client.CreateTrueCondition().unwrap();
+        let found = root.FindAll(TreeScope_Descendants, &all).unwrap();
+        (0..found.Length().unwrap())
+            .filter_map(|at| found.GetElement(at).ok())
+            .find(|element| element.CurrentControlType() == Ok(UIA_EditControlTypeId))
+    };
+    assert!(soon(|| field().is_some()));
+    let field = field().unwrap();
+    assert_eq!(name(&field), "Your name");
+    let text: IUIAutomationValuePattern =
+        unsafe { field.GetCurrentPatternAs(UIA_ValuePatternId) }.unwrap();
+    assert!(soon(|| unsafe { text.CurrentValue().unwrap() } == "Ann"));
+    unsafe { text.SetValue(&"Bình".into()) }.unwrap();
+    assert!(soon(|| unsafe { text.CurrentValue().unwrap() } == "Bình"));
+    // Next to the others is the window that holds it, without a name, so it is not read twice.
+    let all = controls(&client, &window);
+    let mut names: Vec<_> = all.iter().map(|(name, _)| name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["", "Cancel", "Save"]);
 }
 
 #[test]

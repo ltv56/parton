@@ -77,7 +77,7 @@ impl App {
     fn show(&mut self, fields: &[u32]) {
         let mut column = Group::column().padding(20.0);
         for id in fields {
-            column = column.with(Field::new(*id));
+            column = column.with(Field::new(*id, format!("Ô {id}")));
             if *id == 1 {
                 column = column.with(Button::new(3, "Lưu"));
             }
