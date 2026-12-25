@@ -139,7 +139,11 @@ impl Motion {
     }
 
     /// How fast the value changes, in units per second. For something that stretches or blurs on its way.
+    /// 0 before the time it starts.
     pub fn speed(&self, now: Instant) -> f32 {
+        if self.start.is_some_and(|start| now < start) {
+            return 0.0;
+        }
         self.at(now).1
     }
 
@@ -621,5 +625,14 @@ mod tests {
             assert_eq!(motion.speed(start + ms(5_000)), 0.0);
         }
         assert_eq!(Motion::new(7.0).speed(start), 0.0);
+    }
+
+    #[test]
+    fn there_is_no_speed_before_the_start() {
+        let start = Instant::now() + ms(100);
+        let mut motion = Motion::new(0.0);
+        motion.ease_to(100.0, ms(400), start);
+        assert_eq!(motion.speed(start - ms(1)), 0.0);
+        assert!(motion.speed(start) > 0.0);
     }
 }
