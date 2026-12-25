@@ -1,0 +1,13 @@
+//! Controls for windows drawn with [`parton`].
+//!
+//! The app says which controls there are, and does something when one is used. [`Ui`] draws them.
+
+#![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
+
+mod button;
+mod theme;
+mod ui;
+
+pub use button::Button;
+pub use theme::{Color, Theme};
+pub use ui::Ui;

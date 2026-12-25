@@ -52,6 +52,11 @@ impl Bitmap {
         surface.draw(self.dc.0, self.width, self.height, paint)
     }
 
+    #[allow(dead_code, reason = "not every test needs it")]
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
     /// The colour as 0xRRGGBB.
     pub fn pixel(&self, x: u32, y: u32) -> u32 {
         assert!(x < self.width && y < self.height);

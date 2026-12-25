@@ -1,5 +1,5 @@
 [workspace]
-members = ["shader", "examples/effect"]
+members = ["shader", "ui", "examples/effect"]
 
 [package]
 name = "parton"
