@@ -27,6 +27,7 @@ const PRESS: Spring = Spring {
 
 /// How fast a button goes down when a key presses it. With `PRESS` it gets about as small as with the mouse.
 const TAP: f32 = 40.0;
+const BORDER: f32 = 1.0;
 const FOCUS_GAP: f32 = 2.0;
 const FOCUS_WIDTH: f32 = 2.0;
 
@@ -81,6 +82,25 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             focus_shown: false,
             needs_frame: Cell::new(true),
         }
+    }
+
+    pub fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    /// For when the user chose another look.
+    pub fn set_theme(&mut self, theme: Theme, now: Instant) {
+        // Windows says that some setting changed far more often than it is this one.
+        if self.theme == theme {
+            return;
+        }
+        let shown = std::mem::take(&mut self.shown).into_iter();
+        self.shown = shown
+            .map(|shown| place(shown.button, &theme, shown.look))
+            .collect();
+        self.theme = theme;
+        self.needs_frame.set(true);
+        self.follow_mouse(now);
     }
 
     /// Says which buttons there are from now on. Call it again when something changes.
@@ -274,12 +294,18 @@ impl<Id> Shown<Id> {
         now: Instant,
     ) -> Result<()> {
         let Self { text, area, .. } = self;
-        let (fill, hover, ink) = if self.button.main {
-            (theme.accent, theme.accent_hover, theme.on_accent)
+        let (fill, ink) = if self.button.main {
+            (theme.accent, theme.on_accent)
         } else {
-            (theme.fill, theme.fill_hover, theme.text)
+            (theme.fill, theme.on_fill)
         };
-        let fill = fill.mix(hover, self.look.hover.value(now));
+        let (fill_hover, ink_hover) = if self.button.main {
+            (theme.accent_hover, theme.on_accent_hover)
+        } else {
+            (theme.fill_hover, theme.on_fill_hover)
+        };
+        let hover = self.look.hover.value(now);
+        let (fill, ink) = (fill.mix(fill_hover, hover), ink.mix(ink_hover, hover));
         let shape = D2D1_ROUNDED_RECT {
             rect: *area,
             radiusX: theme.button_radius,
@@ -298,6 +324,11 @@ impl<Id> Shown<Id> {
             target.SetTransform(&(Matrix3x2::scale_around(size, size, middle) * before));
             let brush = target.CreateSolidColorBrush(&fill.d2d(), None)?;
             target.FillRoundedRectangle(&shape, &brush);
+            if theme.border.alpha > 0.0 {
+                brush.SetColor(&theme.border.d2d());
+                let edge = grown(&shape, -BORDER / 2.0);
+                target.DrawRoundedRectangle(&edge, &brush, BORDER, None);
+            }
             brush.SetColor(&ink.d2d());
             target.DrawTextLayout(
                 from,
@@ -307,7 +338,8 @@ impl<Id> Shown<Id> {
             );
             if focused {
                 brush.SetColor(&theme.focus.d2d());
-                target.DrawRoundedRectangle(&around(&shape), &brush, FOCUS_WIDTH, None);
+                let around = grown(&shape, FOCUS_GAP + FOCUS_WIDTH / 2.0);
+                target.DrawRoundedRectangle(&around, &brush, FOCUS_WIDTH, None);
             }
             target.SetTransform(&before);
         }
@@ -336,9 +368,8 @@ fn place<Id>(button: Button<Id>, theme: &Theme, look: Look) -> Shown<Id> {
     }
 }
 
-/// The middle of the line around a control with the focus.
-fn around(shape: &D2D1_ROUNDED_RECT) -> D2D1_ROUNDED_RECT {
-    let out = FOCUS_GAP + FOCUS_WIDTH / 2.0;
+/// The same shape, `out` larger on every side.
+fn grown(shape: &D2D1_ROUNDED_RECT, out: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
             left: shape.rect.left - out,

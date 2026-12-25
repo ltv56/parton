@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Surface};
-use parton_ui::{Button, Theme, Ui};
+use parton_ui::{Button, Color, Theme, Ui};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 
@@ -276,4 +276,29 @@ fn the_mouse_moves_the_focus_but_does_not_show_it() {
         focus_lines(&ui, now + Duration::from_secs(5)),
         (false, true)
     );
+}
+
+#[test]
+fn another_theme_changes_the_colors_and_keeps_the_rest() {
+    let (mut ui, now) = (Ui::new(Theme::dark()), Instant::now());
+    ui.show(two(), now);
+    ui.focus_next(false);
+    picture(&ui, 1.0, now);
+    ui.set_theme(Theme::dark(), now);
+    assert!(!ui.needs_frame());
+
+    let pink = Theme {
+        accent: Color::rgb(0xFF80C0),
+        border: Color::rgb(0xFFFFFF),
+        button_height: 50.0,
+        ..Theme::dark()
+    };
+    ui.set_theme(pink, now);
+    assert!(ui.needs_frame());
+    let bitmap = picture(&ui, 1.0, now);
+    assert_eq!(bitmap.pixel(14, 60), 0xFF80C0);
+    // the border is on the inside
+    assert_eq!(bitmap.pixel(10, 45), 0xFFFFFF);
+    assert_eq!(bitmap.pixel(9, 45), WINDOW);
+    assert_eq!(ui.press_focused(now), Some(1));
 }

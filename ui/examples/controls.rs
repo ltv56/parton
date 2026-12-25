@@ -1,6 +1,7 @@
 //! A window with the controls of `parton-ui`.
 //!
-//! Run it with `cargo run -p parton-ui --example controls`.
+//! Run it with `cargo run -p parton-ui --example controls`. It looks like the rest of Windows. Add
+//! `-- light`, `-- dark` or `-- contrast` for one look.
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -10,6 +11,7 @@ use parton_ui::{Button, Theme, Ui};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -28,9 +30,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOZORDER,
     SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_DESTROY,
     WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_QUIT, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WM_QUIT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
-use windows::core::{Result, w};
+use windows::core::{BOOL, Result, w};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Id {
@@ -40,7 +42,6 @@ enum Id {
 
 struct App {
     surface: Surface,
-    theme: Theme,
     ui: Ui<Id>,
     saved: u32,
 }
@@ -51,11 +52,9 @@ thread_local! {
 
 impl App {
     fn new(dpi: f32) -> Result<Self> {
-        let theme = Theme::dark();
         let mut app = Self {
             surface: Surface::new(dpi)?,
-            ui: Ui::new(theme.clone()),
-            theme,
+            ui: Ui::new(theme()),
             saved: 0,
         };
         app.show();
@@ -79,7 +78,7 @@ impl App {
         let mut client = RECT::default();
         unsafe { GetClientRect(hwnd, &mut client)? };
         let (width, height) = (client.right as u32, client.bottom as u32);
-        let window = self.theme.window;
+        let window = self.ui.theme().window;
         let background = D2D1_COLOR_F {
             r: window.red,
             g: window.green,
@@ -91,6 +90,30 @@ impl App {
             unsafe { target.Clear(Some(&background)) };
             self.ui.draw(frame, Instant::now())
         })
+    }
+}
+
+fn theme() -> Theme {
+    match std::env::args().nth(1).as_deref() {
+        Some("light") => Theme::light(),
+        Some("dark") => Theme::dark(),
+        Some("contrast") => Theme::contrast(),
+        _ => Theme::system(),
+    }
+}
+
+/// Also at the start: Windows draws the title bar light until it hears otherwise.
+fn follow_theme(hwnd: HWND) {
+    let dark = with_app(|app| {
+        app.ui.set_theme(theme(), Instant::now());
+        app.ui.theme().is_dark()
+    });
+    if let Some(dark) = dark {
+        let dark = BOOL::from(dark);
+        let size = size_of::<BOOL>() as u32;
+        let from = (&raw const dark).cast();
+        // Windows 10 before 2004 does not know it. Then the title bar stays light.
+        let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, from, size) };
     }
 }
 
@@ -218,6 +241,7 @@ unsafe extern "system" fn wnd_proc(
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
         }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => follow_theme(hwnd),
         WM_DPICHANGED => {
             let dpi = (wparam.0 & 0xFFFF) as f32;
             let suggested = unsafe { *(lparam.0 as *const RECT) };
@@ -293,6 +317,7 @@ fn main() -> Result<()> {
             None,
         )?;
         APP.set(Some(App::new(GetDpiForWindow(hwnd) as f32)?));
+        follow_theme(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
         run(hwnd)
     }
