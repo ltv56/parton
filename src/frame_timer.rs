@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
 use windows::Win32::Graphics::DirectComposition::{
     DCOMPOSITION_FRAME_STATISTICS, DCompositionCreateDevice, IDCompositionDevice,
 };
@@ -9,7 +9,7 @@ use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, SetWaitableTimer,
     TIMER_ALL_ACCESS, WaitForSingleObject,
 };
-use windows_core::Result;
+use windows_core::{Error, Result};
 
 /// Tells an app when to draw the next frame while something moves.
 ///
@@ -102,7 +102,9 @@ impl FrameTimer {
             self.set(-(left.as_nanos().div_ceil(100) as i64))?;
             // The longest frame takes a tenth of a second.
             // SAFETY: the timer is open.
-            unsafe { WaitForSingleObject(self.timer, 200) };
+            if unsafe { WaitForSingleObject(self.timer, 200) } == WAIT_FAILED {
+                return Err(Error::from_thread());
+            }
         }
         Ok(())
     }
