@@ -302,3 +302,24 @@ fn another_theme_changes_the_colors_and_keeps_the_rest() {
     assert_eq!(bitmap.pixel(9, 45), WINDOW);
     assert_eq!(ui.press_focused(now), Some(1));
 }
+
+#[test]
+fn a_screen_reader_can_click_and_move_the_focus() {
+    let (mut ui, now) = (Ui::new(Theme::dark()), Instant::now());
+    let (click, focus) = (0, 1);
+    ui.show(two(), now);
+    assert_eq!(ui.asked(2, click, now), Some(2));
+    assert_eq!(
+        focus_lines(&ui, now + Duration::from_secs(5)),
+        (false, true)
+    );
+    assert_eq!(ui.asked(1, focus, now), None);
+    assert_eq!(ui.press_focused(now), Some(1));
+    assert_eq!(ui.asked(2, 7, now), None);
+
+    // It asked for a button that is gone by now, and gets no other one.
+    ui.show([], now);
+    ui.show(two(), now);
+    assert_eq!(ui.asked(1, click, now), None);
+    assert_eq!(ui.asked(3, click, now), Some(1));
+}

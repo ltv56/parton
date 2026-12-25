@@ -1,0 +1,167 @@
+use std::ffi::c_void;
+
+use accesskit::{
+    Action, ActionHandler, ActionRequest, ActivationHandler, Affine, Node, NodeId, Rect, Role,
+    TreeId, TreeInfo, TreeUpdate,
+};
+use accesskit_windows::{Adapter, LRESULT, QueuedEvents};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+use crate::Ui;
+
+const WINDOW: NodeId = NodeId(0);
+pub(crate) const CLICK: isize = 0;
+pub(crate) const FOCUS: isize = 1;
+
+/// Tells screen readers and the like which controls a window has. It costs next to nothing until one asks.
+///
+/// Three things are up to the app:
+/// - answer `WM_GETOBJECT` with [`answer`](Self::answer),
+/// - call [`update`](Self::update) after your messages, where you also ask [`Ui::needs_frame`],
+/// - call [`Ui::asked`] for the message that you picked.
+pub struct Accessibility {
+    hwnd: *mut c_void,
+    adapter: Adapter,
+    /// The state of the controls that they know, and the DPI.
+    told: Option<(u64, u32)>,
+}
+
+/// Calls Windows, and Windows may call your window procedure before it returns. So first let go of
+/// everything that the window procedure needs.
+#[must_use = "a screen reader waits for it"]
+pub struct Answer(Box<dyn FnOnce() -> LRESULT>);
+
+/// Calls Windows, and Windows may call your window procedure before it returns. So first let go of
+/// everything that the window procedure needs.
+#[must_use = "a screen reader waits for them"]
+pub struct Events([Option<QueuedEvents>; 2]);
+
+struct Asker {
+    hwnd: isize,
+    message: u32,
+}
+
+impl Accessibility {
+    /// `hwnd` is your window, and has to be there for as long as this is. Pick a `message` from
+    /// `WM_APP` up, your window gets it when a screen reader wants to use a control.
+    ///
+    /// Call it before the window is visible, and not while handling `WM_GETOBJECT`.
+    pub fn new(hwnd: *mut c_void, message: u32) -> Self {
+        let asker = Asker {
+            hwnd: hwnd as isize,
+            message,
+        };
+        Self {
+            hwnd,
+            adapter: Adapter::new(accesskit_windows::HWND(hwnd), false, asker),
+            told: None,
+        }
+    }
+
+    /// For `WM_GETOBJECT`. The window procedure returns what [`Answer::send`] gives. For None, call
+    /// `DefWindowProcW`.
+    pub fn answer<Id: Clone + PartialEq>(
+        &mut self,
+        ui: &Ui<Id>,
+        wparam: usize,
+        lparam: isize,
+    ) -> Option<Answer> {
+        let mut tree = FirstTree(Some(tree(ui, self.dpi())));
+        let answer = self.adapter.handle_wm_getobject(
+            accesskit_windows::WPARAM(wparam),
+            accesskit_windows::LPARAM(lparam),
+            &mut tree,
+        )?;
+        Some(Answer(Box::new(|| answer.into())))
+    }
+
+    /// Says what changed since the last time, if anyone listens.
+    pub fn update<Id: Clone + PartialEq>(&mut self, ui: &Ui<Id>) -> Option<Events> {
+        // SAFETY: it only asks.
+        let focused = unsafe { GetFocus() } == HWND(self.hwnd);
+        let focus = self.adapter.update_window_focus_state(focused);
+        let now = (ui.version(), self.dpi());
+        let mut change = None;
+        if self.told != Some(now) {
+            self.told = Some(now);
+            change = self.adapter.update_if_active(|| tree(ui, now.1));
+        }
+        (focus.is_some() || change.is_some()).then_some(Events([focus, change]))
+    }
+
+    fn dpi(&self) -> u32 {
+        // SAFETY: a window that is gone gives 0.
+        unsafe { GetDpiForWindow(HWND(self.hwnd)) }
+    }
+}
+
+impl Answer {
+    pub fn send(self) -> isize {
+        (self.0)().0
+    }
+}
+
+impl Events {
+    pub fn raise(self) {
+        self.0.into_iter().flatten().for_each(QueuedEvents::raise);
+    }
+}
+
+impl ActionHandler for Asker {
+    /// Comes from any thread, and the one who asks should not wait for the app.
+    fn do_action(&mut self, request: ActionRequest) {
+        let what = match request.action {
+            Action::Click => CLICK,
+            Action::Focus => FOCUS,
+            _ => return,
+        };
+        let which = WPARAM(request.target_node.0 as usize);
+        // SAFETY: only numbers go into the message. For a window that is gone it fails.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(self.hwnd as _)),
+                self.message,
+                which,
+                LPARAM(what),
+            )
+        };
+    }
+}
+
+struct FirstTree(Option<TreeUpdate>);
+
+impl ActivationHandler for FirstTree {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        self.0.take()
+    }
+}
+
+fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
+    let mut window = Node::new(Role::Window);
+    window.set_transform(Affine::scale(f64::from(dpi) / 96.0));
+    let mut nodes = Vec::new();
+    for (number, text, area) in ui.outline() {
+        let mut node = Node::new(Role::Button);
+        node.set_label(text);
+        node.set_bounds(Rect {
+            x0: area.left.into(),
+            y0: area.top.into(),
+            x1: area.right.into(),
+            y1: area.bottom.into(),
+        });
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
+        nodes.push((NodeId(number as u64), node));
+    }
+    window.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    nodes.push((WINDOW, window));
+    TreeUpdate {
+        nodes,
+        tree: Some(TreeInfo::new(WINDOW)),
+        tree_id: TreeId::ROOT,
+        focus: ui.focused().map_or(WINDOW, |number| NodeId(number as u64)),
+    }
+}

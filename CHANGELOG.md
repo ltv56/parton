@@ -14,5 +14,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `parton-shader` compiles such a shader in the build script of the app.
 - `FrameTimer` tells an app when to draw the next frame, without a thread.
 - `parton-ui`, a crate of its own for controls. It starts with a button, for the mouse
-  and the keyboard, in light, dark, and the contrast themes of Windows.
+  and the keyboard, in light, dark, and the contrast themes of Windows, and
+  screen readers can use it.
 - Four examples: an ordinary window, an overlay, an effect, and controls.

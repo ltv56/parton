@@ -1,0 +1,256 @@
+//! Looks at a window the way a screen reader does, with UI Automation, from another thread.
+
+use std::cell::RefCell;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use parton_ui::{Accessibility, Button, Theme, Ui};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
+    TreeScope_Children, UIA_ButtonControlTypeId, UIA_InvokePatternId,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_GETOBJECT,
+    WNDCLASSW, WS_POPUP,
+};
+use windows::core::w;
+
+const ASKED: u32 = WM_APP;
+const RENAME: u32 = WM_APP + 1;
+const TAB: u32 = WM_APP + 2;
+
+struct App {
+    ui: Ui<&'static str>,
+    accessibility: Accessibility,
+    clicked: Sender<&'static str>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+fn with_app<R>(change: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with_borrow_mut(|app| app.as_mut().map(change))
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_GETOBJECT => {
+            let answer = with_app(|app| app.accessibility.answer(&app.ui, wparam.0, lparam.0));
+            if let Some(answer) = answer.flatten() {
+                return LRESULT(answer.send());
+            }
+        }
+        ASKED => {
+            with_app(|app| {
+                if let Some(id) = app.ui.asked(wparam.0, lparam.0, Instant::now()) {
+                    app.clicked.send(id).unwrap();
+                }
+            });
+        }
+        RENAME => {
+            with_app(|app| {
+                let saved = Button::new("save", "Saved", (10.0, 20.0));
+                app.ui.show([saved], Instant::now());
+            });
+        }
+        TAB => {
+            // not in front of the window that the user works in, only inside this thread
+            let _ = unsafe { SetFocus(Some(hwnd)) };
+            with_app(|app| app.ui.focus_next(false));
+        }
+        WM_DESTROY => {
+            APP.take();
+            unsafe { PostQuitMessage(0) };
+        }
+        _ => {}
+    }
+    if let Some(events) = with_app(|app| app.accessibility.update(&app.ui)).flatten() {
+        events.raise();
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// A window that nobody sees, with two buttons.
+struct Window {
+    hwnd: isize,
+    clicked: Receiver<&'static str>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Window {
+    fn new() -> Self {
+        let (tell, hwnd) = channel();
+        let (click, clicked) = channel();
+        let thread = std::thread::spawn(move || unsafe {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                lpszClassName: w!("PartonAccessibleTest"),
+                ..Default::default()
+            };
+            // the second test finds it registered
+            RegisterClassW(&class);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                class.lpszClassName,
+                w!("Test"),
+                WS_POPUP,
+                100,
+                200,
+                300,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut ui = Ui::new(Theme::dark());
+            let buttons = [
+                Button::new("save", "Save", (10.0, 20.0)).main(),
+                Button::new("cancel", "Cancel", (110.0, 20.0)),
+            ];
+            ui.show(buttons, Instant::now());
+            APP.set(Some(App {
+                ui,
+                accessibility: Accessibility::new(hwnd.0, ASKED),
+                clicked: click,
+            }));
+            tell.send(hwnd.0 as isize).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                DispatchMessageW(&message);
+            }
+        });
+        Self {
+            hwnd: hwnd.recv().unwrap(),
+            clicked,
+            thread: Some(thread),
+        }
+    }
+
+    fn hwnd(&self) -> HWND {
+        HWND(self.hwnd as _)
+    }
+
+    fn post(&self, msg: u32) {
+        unsafe { PostMessageW(Some(self.hwnd()), msg, WPARAM(0), LPARAM(0)) }.unwrap();
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.post(WM_CLOSE);
+        let ended = self.thread.take().unwrap().join();
+        assert!(ended.is_ok() || std::thread::panicking());
+    }
+}
+
+fn automation() -> IUIAutomation {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap()
+    }
+}
+
+fn name(element: &IUIAutomationElement) -> String {
+    let name = unsafe { element.CurrentName() }.unwrap();
+    String::from_utf16_lossy(&name)
+}
+
+/// The names of the controls in the window, and the controls.
+fn controls(client: &IUIAutomation, window: &Window) -> Vec<(String, IUIAutomationElement)> {
+    unsafe {
+        let root = client.ElementFromHandle(window.hwnd()).unwrap();
+        let all = client.CreateTrueCondition().unwrap();
+        let found = root.FindAll(TreeScope_Children, &all).unwrap();
+        (0..found.Length().unwrap())
+            .map(|at| found.GetElement(at).unwrap())
+            .map(|element| (name(&element), element))
+            .collect()
+    }
+}
+
+/// UI Automation hears of a change a bit later.
+fn soon(mut done: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn a_screen_reader_finds_the_buttons_and_clicks_one() {
+    let (window, client) = (Window::new(), automation());
+    let found = controls(&client, &window);
+    let names: Vec<_> = found.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["Save", "Cancel"]);
+    let cancel = &found[1].1;
+    unsafe {
+        assert_eq!(cancel.CurrentControlType(), Ok(UIA_ButtonControlTypeId));
+        assert!(cancel.CurrentIsKeyboardFocusable().unwrap().as_bool());
+        let invoke: IUIAutomationInvokePattern =
+            cancel.GetCurrentPatternAs(UIA_InvokePatternId).unwrap();
+        invoke.Invoke().unwrap();
+    }
+    let clicked = window.clicked.recv_timeout(Duration::from_secs(5));
+    assert_eq!(clicked, Ok("cancel"));
+    // Any program can send the message, also for a button that is not there.
+    window.post(ASKED);
+    assert_eq!(controls(&client, &window).len(), 2);
+    assert!(window.clicked.try_recv().is_err());
+}
+
+#[test]
+fn a_screen_reader_hears_of_a_new_text_and_a_button_that_went_away() {
+    let (window, client) = (Window::new(), automation());
+    let save = controls(&client, &window).remove(0).1;
+    window.post(RENAME);
+    assert!(soon(|| name(&save) == "Saved"));
+    assert_eq!(controls(&client, &window).len(), 1);
+}
+
+#[test]
+fn a_screen_reader_follows_the_focus() {
+    let (window, client) = (Window::new(), automation());
+    let found = controls(&client, &window);
+    let focused = |at: usize| {
+        unsafe { found[at].1.CurrentHasKeyboardFocus() }
+            .unwrap()
+            .as_bool()
+    };
+    assert!(!focused(0) && !focused(1));
+    window.post(TAB);
+    assert!(soon(|| focused(0) && !focused(1)));
+    window.post(TAB);
+    assert!(soon(|| !focused(0) && focused(1)));
+}
+
+#[test]
+fn a_screen_reader_knows_where_the_buttons_are() {
+    let (window, client) = (Window::new(), automation());
+    let save = controls(&client, &window).remove(0).1;
+    let area = unsafe { save.CurrentBoundingRectangle() }.unwrap();
+    // the window is at 100, 200
+    let scale =
+        f64::from(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window.hwnd()) }) / 96.0;
+    let at = |place: f64, units: f64| (place + units * scale).round() as i32;
+    assert_eq!((area.left, area.top), (at(100.0, 10.0), at(200.0, 20.0)));
+    assert_eq!(area.bottom, at(200.0, 56.0));
+}

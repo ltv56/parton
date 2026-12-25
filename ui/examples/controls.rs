@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
-use parton_ui::{Button, Theme, Ui};
+use parton_ui::{Accessibility, Button, Theme, Ui};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -28,11 +28,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClientRect, IDC_ARROW, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW,
     MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
     PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CAPTURECHANGED, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_QUIT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{BOOL, Result, w};
+
+/// A screen reader wants to use a control.
+const ASKED: u32 = WM_APP;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Id {
@@ -43,6 +47,7 @@ enum Id {
 struct App {
     surface: Surface,
     ui: Ui<Id>,
+    accessibility: Accessibility,
     saved: u32,
 }
 
@@ -51,10 +56,12 @@ thread_local! {
 }
 
 impl App {
-    fn new(dpi: f32) -> Result<Self> {
+    fn new(hwnd: HWND) -> Result<Self> {
+        let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
         let mut app = Self {
             surface: Surface::new(dpi)?,
             ui: Ui::new(theme()),
+            accessibility: Accessibility::new(hwnd.0, ASKED),
             saved: 0,
         };
         app.show();
@@ -241,6 +248,19 @@ unsafe extern "system" fn wnd_proc(
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
         }
+        WM_GETOBJECT => {
+            let answer = with_app(|app| app.accessibility.answer(&app.ui, wparam.0, lparam.0));
+            return match answer.flatten() {
+                Some(answer) => LRESULT(answer.send()),
+                None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            };
+        }
+        ASKED => {
+            let id = with_app(|app| app.ui.asked(wparam.0, lparam.0, Instant::now())).flatten();
+            if let Some(id) = id {
+                clicked(hwnd, id);
+            }
+        }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => follow_theme(hwnd),
         WM_DPICHANGED => {
             let dpi = (wparam.0 & 0xFFFF) as f32;
@@ -261,6 +281,10 @@ fn run(hwnd: HWND) -> Result<()> {
     // The frame that the loop waits for. It stays when a message comes first.
     let mut frame = None;
     loop {
+        let events = with_app(|app| app.accessibility.update(&app.ui)).flatten();
+        if let Some(events) = events {
+            events.raise();
+        }
         // nobody sees a minimized window, and it gets no WM_PAINT
         let seen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
         let wanted = with_app(|app| app.ui.needs_frame()) == Some(true);
@@ -316,7 +340,7 @@ fn main() -> Result<()> {
             Some(instance),
             None,
         )?;
-        APP.set(Some(App::new(GetDpiForWindow(hwnd) as f32)?));
+        APP.set(Some(App::new(hwnd)?));
         follow_theme(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWDEFAULT);
         run(hwnd)

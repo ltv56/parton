@@ -11,6 +11,7 @@ use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
 use windows_text::{FontWeight, TextFormat, TextLayout, WordWrapping};
 
+use crate::accessibility::{CLICK, FOCUS};
 use crate::{Button, Theme};
 
 const SIDE: f32 = 15.0;
@@ -50,11 +51,17 @@ pub struct Ui<Id> {
     /// Only after the user touched the keyboard: with the mouse, the ring is in the way.
     focus_shown: bool,
     needs_frame: Cell<bool>,
+    /// Goes up when there is something new to tell a screen reader.
+    version: u64,
+    /// The number for the next button that was not there before.
+    next: usize,
 }
 
 /// A button with its place.
 struct Shown<Id> {
     button: Button<Id>,
+    /// Stands for the `id` outside of the app, and is not used again.
+    number: usize,
     text: TextLayout,
     area: D2D_RECT_F,
     look: Look,
@@ -81,6 +88,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             focus: None,
             focus_shown: false,
             needs_frame: Cell::new(true),
+            version: 0,
+            next: 1,
         }
     }
 
@@ -96,10 +105,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         }
         let shown = std::mem::take(&mut self.shown).into_iter();
         self.shown = shown
-            .map(|shown| place(shown.button, &theme, shown.look))
+            .map(|shown| place(shown.button, shown.number, &theme, shown.look))
             .collect();
         self.theme = theme;
-        self.needs_frame.set(true);
+        self.changed();
         self.follow_mouse(now);
     }
 
@@ -110,11 +119,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let before = std::mem::take(&mut self.shown);
         let shown = buttons.into_iter().map(|button| {
             let old = before.iter().find(|old| old.button.id == button.id);
-            let look = old.map_or(Look::new(), |old| old.look);
-            place(button, &self.theme, look)
+            let (number, look) = old.map_or((self.next, Look::new()), |old| (old.number, old.look));
+            if old.is_none() {
+                self.next += 1;
+            }
+            place(button, number, &self.theme, look)
         });
         self.shown = shown.collect();
-        self.needs_frame.set(true);
+        self.changed();
         // One that went away can't be clicked when it comes back.
         self.held = self.held.take().filter(|id| self.has(id));
         self.focus = self.focus.take().filter(|id| self.has(id));
@@ -188,6 +200,48 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         Some(id)
     }
 
+    /// For the message that you gave to [`Accessibility`](crate::Accessibility), with its `wparam` and
+    /// `lparam`. Returns the button that a screen reader clicked.
+    pub fn asked(&mut self, wparam: usize, lparam: isize, now: Instant) -> Option<Id> {
+        // Any program can send the message, so there may be no such button.
+        let shown = self.shown.iter().find(|shown| shown.number == wparam)?;
+        let id = shown.button.id.clone();
+        match lparam {
+            CLICK => {
+                self.set_focus(Some(id), true);
+                self.press_focused(now)
+            }
+            FOCUS => {
+                self.set_focus(Some(id), true);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The number, the text and the place of each button.
+    pub(crate) fn outline(&self) -> impl Iterator<Item = (usize, &str, D2D_RECT_F)> {
+        let shown = self.shown.iter();
+        shown.map(|shown| (shown.number, shown.button.text.as_str(), shown.area))
+    }
+
+    pub(crate) fn focused(&self) -> Option<usize> {
+        let mut shown = self.shown.iter();
+        let id = self.focus.as_ref()?;
+        shown
+            .find(|shown| shown.button.id == *id)
+            .map(|shown| shown.number)
+    }
+
+    fn changed(&mut self) {
+        self.version += 1;
+        self.needs_frame.set(true);
+    }
+
     fn has(&self, id: &Id) -> bool {
         self.shown.iter().any(|shown| shown.button.id == *id)
     }
@@ -196,7 +250,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         if self.focus != focus || self.focus_shown != shown {
             self.focus = focus;
             self.focus_shown = shown;
-            self.needs_frame.set(true);
+            self.changed();
         }
     }
 
@@ -347,7 +401,7 @@ impl<Id> Shown<Id> {
     }
 }
 
-fn place<Id>(button: Button<Id>, theme: &Theme, look: Look) -> Shown<Id> {
+fn place<Id>(button: Button<Id>, number: usize, theme: &Theme, look: Look) -> Shown<Id> {
     let weight = FontWeight(if button.main { 600 } else { 500 });
     let format = TextFormat::new(&theme.font, theme.font_size)
         .with_weight(weight)
@@ -362,6 +416,7 @@ fn place<Id>(button: Button<Id>, theme: &Theme, look: Look) -> Shown<Id> {
     };
     Shown {
         button,
+        number,
         text,
         area,
         look,
