@@ -31,15 +31,28 @@ pub struct Motion {
 #[derive(Clone, Copy, Debug)]
 enum Curve {
     EaseOut,
-    /// A critically damped spring that starts with this `speed`, in units per second.
+    /// Starts with this `speed`, in units per second.
     Spring {
         speed: f32,
+        spring: Spring,
     },
 }
 
-/// How stiff a spring is for its duration. When the time is up, a spring that started from a
-/// standstill has less than 1/1000 of the way left, so ending there does not show.
-const STIFFNESS: f32 = 10.0;
+/// What pulls a number to its target in [`Motion::swing_to`], for a weight of 1.
+///
+/// It swings past the target when `damping` is less than twice the square root of `stiffness`, and more
+/// often the less there is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    /// How hard it pulls: more is faster.
+    pub stiffness: f32,
+    /// How much it slows down.
+    pub damping: f32,
+}
+
+/// When a spring from a standstill stops, it has less than this part of the way left, so it does not
+/// show.
+const LEFT: f64 = 1.0 / 2000.0;
 
 impl Motion {
     /// Stands still at `value`.
@@ -63,8 +76,28 @@ impl Motion {
     /// the target halfway does not jerk. From a standstill it starts slowly and does not go too
     /// far. When it comes in fast it can go past the target once, so clamp a value with a limit.
     pub fn spring_to(&mut self, target: f32, duration: Duration, now: Instant) {
+        // as stiff as it takes to be there in time
+        let stiffness = 10.0 / duration.as_secs_f32();
+        let spring = Spring {
+            stiffness: stiffness * stiffness,
+            damping: 2.0 * stiffness,
+        };
         let speed = self.at(now).1;
-        self.go(target, duration, now, Curve::Spring { speed });
+        self.go(target, duration, now, Curve::Spring { speed, spring });
+    }
+
+    /// Moves to `target` like `spring`, which can swing past it. The speed it already has carries over.
+    ///
+    /// It takes as long as the spring needs to stand still, however far it is. One that would never do
+    /// that, such as without damping, goes there at once.
+    pub fn swing_to(&mut self, target: f32, spring: Spring, now: Instant) {
+        let speed = self.at(now).1;
+        self.go(
+            target,
+            spring.duration(),
+            now,
+            Curve::Spring { speed, spring },
+        );
     }
 
     fn go(&mut self, target: f32, duration: Duration, now: Instant, curve: Curve) {
@@ -94,15 +127,7 @@ impl Motion {
                 let left = 1.0 - elapsed / duration;
                 (way * left.powi(3), -3.0 * way * left.powi(2) / duration)
             }
-            Curve::Spring { speed } => {
-                let stiffness = STIFFNESS / duration;
-                let pull = speed + stiffness * way;
-                let decay = (-stiffness * elapsed).exp();
-                (
-                    (way + pull * elapsed) * decay,
-                    (speed - stiffness * pull * elapsed) * decay,
-                )
-            }
+            Curve::Spring { speed, spring } => spring.at(way, speed, elapsed),
         };
         (self.to + away, speed)
     }
@@ -116,6 +141,62 @@ impl Motion {
     fn elapsed(&self, now: Instant) -> Option<Duration> {
         let elapsed = now.saturating_duration_since(self.start?);
         (elapsed < self.duration).then_some(elapsed)
+    }
+}
+
+impl Spring {
+    /// Half the damping, and how fast it swings. The second is less than 0 when it does not swing at all,
+    /// and then says how much slower it gets there.
+    fn rates(self) -> (f64, f64) {
+        let slow = f64::from(self.damping) / 2.0;
+        let swing = f64::from(self.stiffness) - slow * slow;
+        (slow, swing.signum() * swing.abs().sqrt())
+    }
+
+    /// How far it is from the target and how fast, after `time` seconds. `way` and `speed` are the same
+    /// at the start.
+    fn at(self, way: f32, speed: f32, time: f32) -> (f32, f32) {
+        let (way, speed, time) = (f64::from(way), f64::from(speed), f64::from(time));
+        let (slow, swing) = self.rates();
+        let turn = swing.abs() * time;
+        // How much is left of the way, and of a push. The first case is what the other two become when
+        // the spring is right between them, where they would divide by 0.
+        let (way_left, push_left) = if turn < 1e-4 {
+            let decay = (-slow * time).exp();
+            (decay, decay * time)
+        } else if swing > 0.0 {
+            let decay = (-slow * time).exp();
+            (decay * turn.cos(), decay * turn.sin() / swing)
+        } else {
+            let late = (turn - slow * time).exp();
+            let early = (-turn - slow * time).exp();
+            ((late + early) / 2.0, (late - early) / 2.0 / -swing)
+        };
+        let push = speed + slow * way;
+        let pull = slow * speed + f64::from(self.stiffness) * way;
+        (
+            (way * way_left + push * push_left) as f32,
+            (speed * way_left - pull * push_left) as f32,
+        )
+    }
+
+    /// Until less than `LEFT` of the way is left.
+    fn duration(self) -> Duration {
+        let (slow, swing) = self.rates();
+        if !swing.is_finite() {
+            return Duration::ZERO;
+        }
+        let rate = if swing < 0.0 { slow + swing } else { slow };
+        // The way left is less than (1 + extra) * exp(-rate * time). It depends on the time, so go closer
+        // step by step.
+        let limit = slow / swing.abs() * if swing < 0.0 { 0.5 } else { 1.0 };
+        let mut time = 0.0;
+        for _ in 0..8 {
+            let extra = limit.min(slow * time);
+            time = ((1.0 + extra) / LEFT).ln() / rate;
+        }
+        // one that never stands still has no such time
+        Duration::try_from_secs_f64(time).unwrap_or(Duration::ZERO)
     }
 }
 
@@ -250,5 +331,116 @@ mod tests {
         // and it has no speed left to carry over
         motion.spring_to(6.0, ms(100), start + ms(20));
         assert!(step(&motion, start + ms(20)) < 0.02);
+    }
+
+    const fn spring(stiffness: f32, damping: f32) -> Spring {
+        Spring { stiffness, damping }
+    }
+
+    /// Swings long, swings a little, just does not swing, and far from it.
+    const SPRINGS: [Spring; 6] = [
+        spring(430.0, 8.5),
+        spring(46.0, 13.0),
+        spring(90.0, 18.9),
+        spring(100.0, 20.0),
+        spring(90.0, 19.1),
+        spring(60.0, 40.0),
+    ];
+
+    #[test]
+    fn a_swing_is_what_many_tiny_steps_give() {
+        let start = Instant::now();
+        for spring in SPRINGS {
+            let mut motion = Motion::new(20.0);
+            // some speed at the start: 3 * 80 / 0.2 s = 1200 per second
+            motion.ease_to(100.0, ms(200), start);
+            motion.swing_to(50.0, spring, start);
+            let (mut value, mut speed) = (20.0_f64, 1200.0_f64);
+            let step = 1e-6;
+            for at in 1..=900 {
+                for _ in 0..1000 {
+                    let pull = f64::from(spring.stiffness) * (50.0 - value);
+                    speed += (pull - f64::from(spring.damping) * speed) * step;
+                    value += speed * step;
+                }
+                let (seen, seen_speed) = motion.at(start + ms(at));
+                let off = (f64::from(seen) - value).abs();
+                let speed_off = (f64::from(seen_speed) - speed).abs();
+                let ended = !motion.is_moving(start + ms(at));
+                assert!(
+                    off < if ended { 0.2 } else { 0.01 },
+                    "{spring:?} {at}: {off}"
+                );
+                assert!(ended || speed_off < 0.2, "{spring:?} {at}: {speed_off}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_loose_spring_swings_past_the_target() {
+        let start = Instant::now();
+        let mut motion = Motion::new(0.0);
+        motion.swing_to(100.0, spring(430.0, 8.5), start);
+        let values: Vec<f32> = (0..1700).map(|at| motion.value(start + ms(at))).collect();
+        let highest = values.iter().copied().fold(0.0, f32::max);
+        // exp(-pi * 4.25 / 20.3) of the way too far
+        assert!((highest - 151.8).abs() < 0.1, "{highest}");
+        let turns = values
+            .windows(2)
+            .filter(|two| (two[0] > 100.0) != (two[1] > 100.0));
+        assert!(turns.count() > 8);
+    }
+
+    #[test]
+    fn a_swing_ends_when_nothing_shows_any_more() {
+        let start = Instant::now();
+        for spring in SPRINGS {
+            let mut motion = Motion::new(0.0);
+            motion.swing_to(1000.0, spring, start);
+            let end = (0..).find(|&at| !motion.is_moving(start + ms(at))).unwrap();
+            let left = |at| (motion.value(start + ms(at)) - 1000.0).abs();
+            assert_eq!(left(end), 0.0);
+            assert!(left(end - 1) < 0.55, "{spring:?} {}", left(end - 1));
+            // and not much later than that
+            let shows = (end * 3 / 5..end * 4 / 5).any(|at| left(at) > 1.0);
+            assert!(shows, "{spring:?} {end}");
+        }
+    }
+
+    #[test]
+    fn a_swing_keeps_the_speed_when_the_target_changes() {
+        let start = Instant::now();
+        for spring in SPRINGS {
+            let mut motion = Motion::new(0.0);
+            motion.swing_to(1000.0, spring, start);
+            let turn = start + ms(70);
+            let before = motion.at(turn);
+            motion.swing_to(-200.0, SPRINGS[0], turn);
+            let after = motion.at(turn);
+            assert!((before.0 - after.0).abs() < 0.01, "{before:?} {after:?}");
+            assert!((before.1 - after.1).abs() < 0.1, "{before:?} {after:?}");
+        }
+    }
+
+    #[test]
+    fn a_spring_that_would_never_stop_goes_there_at_once() {
+        let now = Instant::now();
+        for (stiffness, damping) in [
+            (100.0, 0.0),
+            (100.0, -1.0),
+            (0.0, 5.0),
+            (0.0, 0.0),
+            (-9.0, 5.0),
+            (f32::NAN, 5.0),
+            (100.0, f32::NAN),
+            (f32::INFINITY, 5.0),
+            (100.0, f32::INFINITY),
+            (1e-30, 1e30),
+        ] {
+            let mut motion = Motion::new(0.0);
+            motion.swing_to(5.0, spring(stiffness, damping), now);
+            assert_eq!(motion.value(now), 5.0, "{stiffness} {damping}");
+            assert!(!motion.is_moving(now), "{stiffness} {damping}");
+        }
     }
 }
