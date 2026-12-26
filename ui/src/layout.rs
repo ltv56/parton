@@ -54,6 +54,7 @@ pub struct Group<Id> {
     padding_y: Option<f32>,
     card: bool,
     fill: bool,
+    width: Option<f32>,
     scroll: Option<Id>,
     /// Of a list.
     rows: Option<Rows>,
@@ -176,6 +177,7 @@ impl<Id> Group<Id> {
             padding_y: None,
             card: false,
             fill: false,
+            width: None,
             scroll: None,
             rows: None,
             bar: scroll::BAR,
@@ -218,6 +220,13 @@ impl<Id> Group<Id> {
         self
     }
 
+    /// Always this wide, with its padding, like a list of pages at the side of a window. Next to this,
+    /// [`fill`](Self::fill) does nothing.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
     /// Takes the height that the others leave, and when that is not enough, the user can scroll. `id` is how Parton
     /// knows how far it was, so no two may have the same. You never get it back.
     ///
@@ -233,7 +242,7 @@ impl<Id> Group<Id> {
         self.padding.unwrap_or(if self.card { 16.0 } else { 0.0 })
     }
 
-    fn style(&self) -> Style {
+    fn style(&self, in_column: bool) -> Style {
         let middle = self.direction == FlexDirection::Row;
         Style {
             flex_direction: self.direction,
@@ -249,7 +258,22 @@ impl<Id> Group<Id> {
                 top: length(self.padding_y.unwrap_or(self.sides())),
                 bottom: length(self.padding_y.unwrap_or(self.sides())),
             },
-            ..room(self.fill)
+            ..self.room(in_column)
+        }
+    }
+
+    /// What it gets of the room around it.
+    fn room(&self, in_column: bool) -> Style {
+        let Some(width) = self.width else {
+            return room(self.fill);
+        };
+        Style {
+            size: Size {
+                width: length(width),
+                height: auto(),
+            },
+            flex_shrink: if in_column { 1.0 } else { 0.0 },
+            ..Default::default()
         }
     }
 }
@@ -363,7 +387,7 @@ impl Layout {
             scrolls: Vec::new(),
         };
         let content = node(&mut tree, content, true, &mut found);
-        let window = tree.new_with_children(Group::<Id>::column().style(), &[content]);
+        let window = tree.new_with_children(Group::<Id>::column().style(true), &[content]);
         let window = window.expect(OURS);
         (Self { tree, window }, found)
     }
@@ -589,7 +613,8 @@ fn node<Id: PartialEq>(
             tree.set_node_context(made, row).map(|()| made)
         }
         What::Group(group) => {
-            let (mut style, sides) = (group.style(), group.sides());
+            let (mut style, sides) = (group.style(in_column), group.sides());
+            let room = group.room(in_column);
             let before = found.scrolls.len();
             let scrolls = group.scroll.is_some();
             let rows = group.rows;
@@ -600,6 +625,7 @@ fn node<Id: PartialEq>(
             let items: Vec<_> = items.map(|item| node(tree, item, column, found)).collect();
             // It can be as high as it wants.
             if scrolls {
+                style.size.width = auto();
                 style.flex_shrink = 0.0;
                 // so nothing is under the bar
                 style.padding.right = length(sides.max(bar));
@@ -627,7 +653,7 @@ fn node<Id: PartialEq>(
                         x: Overflow::Hidden,
                         y: Overflow::Hidden,
                     },
-                    ..room(group.fill)
+                    ..room
                 });
                 made = tree.new_with_children(style.clone(), &[made]).expect(OURS);
                 tree.set_node_context(made, Some(Kind::Scroll)).expect(OURS);
