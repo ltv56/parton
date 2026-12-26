@@ -228,6 +228,8 @@ impl<Id: Clone + PartialEq> Host<Id> {
                 }
                 // these only go with others
                 if !matches!(key, VK_CONTROL | VK_SHIFT | VK_MENU) {
+                    // an arrow key may have come just before
+                    self.take_new();
                     self.tell(Event::Key(key.0));
                 }
                 return None;
@@ -300,8 +302,11 @@ impl<Id: Clone + PartialEq> Host<Id> {
                         break;
                     }
                     if let Some(key) = self.key_from_field(&message) {
+                        // the text before it comes first
+                        let settled = self.settle();
                         self.tell(Event::Key(key));
-                        continue;
+                        settled?;
+                        break;
                     }
                     let _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
@@ -321,10 +326,17 @@ impl<Id: Clone + PartialEq> Host<Id> {
         }
     }
 
-    /// Whether the app has to hear of a new text now. The next message can close the window, and the text is gone then.
+    /// Whether the fields have to be looked at before the next message. It can close the window, and a new text is gone
+    /// then.
     fn is_text_due(&self) -> bool {
-        if !self.parts.borrow().fields.heard_something() {
-            return false;
+        {
+            let Parts { ui, fields, .. } = &*self.parts.borrow();
+            if fields.is_due(ui) {
+                return true;
+            }
+            if !fields.heard_something() {
+                return false;
+            }
         }
         let mut next = MSG::default();
         // SAFETY: the message is there for the call, and stays in the queue.

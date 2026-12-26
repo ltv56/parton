@@ -188,10 +188,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
                 changes.push(Change::Place(input, place, (!same).then(|| style.clone())));
             }
         }
-        let focus = wanted
-            .iter()
-            .find(|(field, ..)| ui.focus() == Some(&field.id) && !field.kind.disabled);
-        let id = focus.map(|(field, ..)| field.id.clone());
+        let id = focused(ui).cloned();
         let focus = id.as_ref().map(|id| self.input(id));
         let came = std::mem::replace(&mut self.focus, id.clone()) != id;
         // SAFETY: it only asks.
@@ -224,9 +221,19 @@ impl<Id: Clone + PartialEq> Fields<Id> {
         self.events.pop_front()
     }
 
-    /// Whether the user did something in a field since the last [`update`](Self::update).
+    /// Whether the user did something in a field that the app does not know of yet.
     pub(crate) fn heard_something(&self) -> bool {
-        !self.heard.0.borrow().is_empty()
+        !self.events.is_empty() || !self.heard.0.borrow().is_empty()
+    }
+
+    /// Whether it needs an [`update`](Self::update) before the next key. That key may be for another field, or not
+    /// belong to the text that the user is done with.
+    pub(crate) fn is_due(&self, ui: &Ui<Id>) -> bool {
+        let heard = self.heard.0.borrow();
+        let mut heard = heard.iter();
+        heard.any(|(_, said)| matches!(said, Said::Entered | Said::Tab { .. }))
+            || self.events.iter().any(|(_, e)| *e == FieldEvent::Entered)
+            || self.focus.as_ref() != focused(ui)
     }
 
     /// Empty when there is no such field.
@@ -303,6 +310,15 @@ impl<Id: Clone + PartialEq> Fields<Id> {
         self.style = Some((style.clone(), source));
         style
     }
+}
+
+/// The field that should have the focus.
+fn focused<Id: Clone + PartialEq>(ui: &Ui<Id>) -> Option<&Id> {
+    let focus = ui.focus()?;
+    let mut fields = ui.fields();
+    fields
+        .any(|(field, ..)| field.id == *focus && !field.kind.disabled)
+        .then_some(focus)
 }
 
 impl<Id> Drop for Fields<Id> {

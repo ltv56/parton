@@ -11,10 +11,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_END, VK_F, VK_F2, VK_HOME, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, PostMessageW, PostQuitMessage,
-    RegisterClassW, SW_SHOW, SendMessageW, SetTimer, ShowWindow, WINDOW_EX_STYLE, WM_CHAR,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowThreadProcessId,
+    KillTimer, MSG, PM_REMOVE, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW,
+    SendMessageW, SetTimer, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_GETMESSAGE,
+    WINDOW_EX_STYLE, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -25,6 +26,7 @@ thread_local! {
     static HOST: RefCell<Option<Rc<Host<u32>>>> = const { RefCell::new(None) };
     /// The last key that the host left to the window.
     static KEY: Cell<usize> = const { Cell::new(0) };
+    static FOCUS: Cell<usize> = const { Cell::new(0) };
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -208,7 +210,14 @@ fn a_list_that_scrolls_asks_for_the_rows_it_does_not_have() {
         ((-120_i16 * 20) as u16 as usize) << 16,
         300 << 16 | 100,
     );
-    let events = app.events();
+    // on a busy computer the first frame can come late
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        events.extend(app.events());
+        if !events.is_empty() {
+            break;
+        }
+    }
     assert!(
         !events.is_empty() && events.iter().all(|event| *event == Event::Show),
         "{events:?}"
@@ -249,6 +258,71 @@ fn a_key_that_no_control_wants_comes_out_of_the_loop() {
 }
 
 #[test]
+fn a_key_for_the_app_waits_for_the_row_before_it() {
+    let mut app = App::new();
+    app.host.focus(&4);
+    app.key(VK_DOWN);
+    app.key(VK_DELETE);
+    assert_eq!(app.events(), [Event::Row(4, 1), Event::Key(VK_DELETE.0)]);
+}
+
+#[test]
+fn enter_is_for_the_text_before_it() {
+    let mut app = App::new();
+    app.host.focus(&3);
+    app.events();
+    let edit = unsafe { GetFocus() };
+    // all at once, as from a barcode scanner
+    for (msg, letter) in [(WM_CHAR, 'a'), (WM_KEYDOWN, '\r'), (WM_CHAR, 'b')] {
+        unsafe { PostMessageW(Some(edit), msg, WPARAM(letter as usize), LPARAM(0)) }.unwrap();
+    }
+    assert_eq!(app.host.next_event().unwrap(), Some(Event::Typed(3)));
+    assert_eq!(app.host.next_event().unwrap(), Some(Event::Entered(3)));
+    assert_eq!(app.host.text(&3), "a");
+    assert_eq!(app.events(), [Event::Typed(3)]);
+    assert_eq!(app.host.text(&3), "ab");
+}
+
+#[test]
+fn the_focus_moves_before_the_next_key() {
+    /// Where a real key would go when the loop takes the message after the Tab key.
+    unsafe extern "system" fn look(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        let message = unsafe { &*(l.0 as *const MSG) };
+        if message.message == WM_APP && w.0 == PM_REMOVE.0 as usize {
+            FOCUS.set(unsafe { GetFocus() }.0 as usize);
+        }
+        unsafe { CallNextHookEx(None, code, w, l) }
+    }
+    let mut app = App::new();
+    let thread = unsafe { GetWindowThreadProcessId(app.hwnd, None) };
+    let hook = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(look), None, thread) }.unwrap();
+    let post = |to: HWND, msg: u32, w: usize| {
+        unsafe { PostMessageW(Some(to), msg, WPARAM(w), LPARAM(0)) }.unwrap();
+    };
+    let window = app.hwnd;
+    app.host.focus(&2);
+    app.events();
+    // into the field
+    post(window, WM_KEYDOWN, usize::from(VK_TAB.0));
+    post(window, WM_APP, 0);
+    app.events();
+    let edit = unsafe { GetFocus() };
+    assert_ne!(edit, window);
+    assert_eq!(FOCUS.get(), edit.0 as usize);
+    // out of it
+    post(edit, WM_KEYDOWN, usize::from(VK_TAB.0));
+    post(edit, WM_APP, 0);
+    app.events();
+    assert_eq!(FOCUS.get(), window.0 as usize);
+    // the app does it
+    app.host.focus(&3);
+    post(window, WM_APP, 0);
+    app.events();
+    assert_eq!(FOCUS.get(), edit.0 as usize);
+    unsafe { UnhookWindowsHookEx(hook) }.unwrap();
+}
+
+#[test]
 fn a_field_keeps_the_keys_that_it_needs() {
     let mut app = App::new();
     app.host.set_text(&3, "Ánh");
@@ -264,7 +338,8 @@ fn a_field_keeps_the_keys_that_it_needs() {
     press(VK_HOME);
     press(VK_DELETE);
     press(VK_F2);
-    assert_eq!(app.events(), [Event::Key(VK_F2.0), Event::Typed(3)]);
+    // what was typed comes first, so that a shortcut can save it
+    assert_eq!(app.events(), [Event::Typed(3), Event::Key(VK_F2.0)]);
     assert_eq!(app.host.text(&3), "nh");
     // Ctrl is down for the loop, which reads the state of the keys when it takes a message
     let mut keys = [0; 256];
