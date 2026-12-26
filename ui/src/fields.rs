@@ -734,7 +734,7 @@ const DOT: usize = '●' as usize;
 
 const HOST: windows::core::PCWSTR = w!("PartonField");
 
-fn instance() -> HINSTANCE {
+pub(crate) fn instance() -> HINSTANCE {
     // SAFETY: it only asks for the program itself.
     let module = unsafe { GetModuleHandleW(None) };
     module.map_or(HINSTANCE::default(), Into::into)

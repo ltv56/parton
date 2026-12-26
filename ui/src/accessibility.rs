@@ -252,6 +252,12 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node.set_max_numeric_value(100.0);
                 node
             }
+            Control::Menu(menu) => {
+                let mut node = Node::new(Role::ComboBox);
+                node.set_label(menu.name.as_str());
+                node.set_value(menu.text());
+                node
+            }
             // Windows tells about it. It is only here to keep the places of the others.
             Control::Field(_) => Node::new(Role::TextInput),
             Control::Rows(rows) => {
