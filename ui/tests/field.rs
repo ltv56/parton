@@ -781,3 +781,20 @@ fn it_keeps_its_font_with_more_lines() {
         assert_eq!(font(app.edits()[0]), one, "{lines}");
     }
 }
+
+/// The documentation of Windows promises dots only for one line.
+#[test]
+fn a_password_has_one_line() {
+    let mut app = App::new();
+    let several = |field: Field<u32>| field.password().lines(3);
+    let later = |field: Field<u32>| field.lines(3).password();
+    let one = app.ui.area(&1).unwrap();
+    for change in [several, later] {
+        let field = change(Field::new(1, "Mật khẩu"));
+        let column = Group::column().padding(20.0).with(field);
+        app.ui.show(column, Instant::now());
+        app.run();
+        let area = app.ui.area(&1).unwrap();
+        assert_eq!(area.bottom - area.top, one.bottom - one.top);
+    }
+}
