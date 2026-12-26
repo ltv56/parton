@@ -238,10 +238,13 @@ mod tests {
 
     #[test]
     fn a_dropped_timer_is_closed() {
-        // Windows gives out the numbers of closed handles again.
-        let handles = (0..100).map(|_| FrameTimer::new().unwrap().timer.0);
-        let numbers = handles.collect::<HashSet<_>>().len();
-        assert!(numbers < 50, "{numbers}");
+        // Windows gives out the numbers of closed handles again. The other tests take some at the same time, so
+        // one good round is enough. When none is closed, there is no good one.
+        let mut rounds = (0..20).map(|_| {
+            let handles = (0..100).map(|_| FrameTimer::new().unwrap().timer.0);
+            handles.collect::<HashSet<_>>().len()
+        });
+        assert!(rounds.any(|numbers| numbers < 50));
     }
 
     /// Needs a real screen: `cargo test --lib -- --ignored`.
