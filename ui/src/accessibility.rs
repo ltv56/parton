@@ -322,7 +322,8 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
         } else if control.id().is_some() {
             node.set_disabled();
         }
-        if !control.tip().is_empty() {
+        // the tip of a button with only a picture is its name
+        if !control.tip().is_empty() && node.label() != Some(control.tip()) {
             node.set_description(control.tip());
         }
         if home.inside.is_some() {

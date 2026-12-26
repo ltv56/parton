@@ -1,3 +1,5 @@
+use crate::Icon;
+
 /// A button with a text on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Button<Id> {
@@ -6,6 +8,9 @@ pub struct Button<Id> {
     pub(crate) main: bool,
     pub(crate) enabled: bool,
     pub(crate) tip: String,
+    pub(crate) icon: Option<Icon>,
+    /// The text is only for screen readers.
+    pub(crate) no_text: bool,
 }
 
 impl<Id> Button<Id> {
@@ -18,7 +23,26 @@ impl<Id> Button<Id> {
             main: false,
             enabled: true,
             tip: String::new(),
+            icon: None,
+            no_text: false,
         }
+    }
+
+    /// With only a picture on it. `name` is for screen readers, and shows up as its [`tip`](Self::tip): not everybody
+    /// knows what a picture means.
+    pub fn only_icon(id: Id, icon: Icon, name: impl Into<String>) -> Self {
+        let name = name.into();
+        Self {
+            icon: Some(icon),
+            no_text: true,
+            ..Self::new(id, name.clone()).tip(name)
+        }
+    }
+
+    /// Puts a picture before the text.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// False when it can't be used now. It is there, but pale, and neither the mouse nor the keyboard reaches it.

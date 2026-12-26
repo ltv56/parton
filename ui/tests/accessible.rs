@@ -6,8 +6,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use parton_ui::{
-    Accessibility, Button, Checkbox, Field, Fields, Group, Label, Menu, Picker, Progress, Slider,
-    Switch, Theme, Ui,
+    Accessibility, Button, Checkbox, Field, Fields, Group, Icon, Label, Menu, Picker, Progress,
+    Slider, Switch, Theme, Ui,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
@@ -51,6 +51,7 @@ const TWINS: u32 = WM_APP + 9;
 const TWO_LISTS: u32 = WM_APP + 11;
 const HIGH: u32 = WM_APP + 10;
 const LANGUAGE: u32 = WM_APP + 12;
+const ICON: u32 = WM_APP + 13;
 
 struct App {
     ui: Ui<&'static str>,
@@ -193,6 +194,10 @@ unsafe extern "system" fn wnd_proc(
                     .with(Button::new("save", "Two"));
                 app.ui.show(row, app.now);
             });
+        }
+        ICON => {
+            let button = Button::only_icon("delete", Icon::DELETE, "Delete");
+            with_app(|app| app.ui.show(button, app.now));
         }
         LANGUAGE => {
             with_app(|app| app.menu(0));
@@ -810,4 +815,16 @@ fn a_screen_reader_opens_a_menu_and_chooses() {
     unsafe { choice.Select() }.unwrap();
     assert!(soon(|| value() == "Tiếng Việt"));
     assert!(is(ExpandCollapseState_Collapsed));
+}
+
+#[test]
+fn a_screen_reader_says_once_what_an_icon_means() {
+    let (window, client) = (Window::new(), automation());
+    assert_eq!(controls(&client, &window).len(), 2);
+    window.post(ICON);
+    assert!(soon(|| controls(&client, &window).len() == 1));
+    let (name, button) = controls(&client, &window).remove(0);
+    assert_eq!(name, "Delete");
+    let button: IUIAutomationElement6 = button.cast().unwrap();
+    assert_eq!(unsafe { button.CurrentFullDescription() }.unwrap(), "");
 }

@@ -80,6 +80,8 @@ pub struct Theme {
     /// The line around the control that the keyboard is on.
     pub focus: Color,
     pub font: String,
+    /// For an [`Icon`](crate::Icon).
+    pub icon_font: String,
     pub font_size: f32,
     pub title_size: f32,
     pub small_size: f32,
@@ -290,6 +292,7 @@ impl Theme {
             border: Color::NONE,
             focus: Color::rgb(0xF4F3F7),
             font: font(),
+            icon_font: icon_font(),
             font_size: 14.5,
             title_size: 25.0,
             small_size: 12.5,
@@ -321,9 +324,16 @@ fn glow(accent: u32) -> Vec<Shadow> {
 
 /// Windows 10 does not have the newer one.
 fn font() -> String {
-    let newer = "Segoe UI Variable Text";
+    one_of("Segoe UI Variable Text", "Segoe UI")
+}
+
+fn icon_font() -> String {
+    one_of("Segoe Fluent Icons", "Segoe MDL2 Assets")
+}
+
+fn one_of(newer: &str, older: &str) -> String {
     let found = FontCollection::system().find(newer, FontWeight::NORMAL, FontStyle::Normal);
-    if found.is_some() { newer } else { "Segoe UI" }.into()
+    if found.is_some() { newer } else { older }.into()
 }
 
 fn system_color(index: SYS_COLOR_INDEX) -> Color {

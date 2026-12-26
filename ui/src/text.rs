@@ -15,6 +15,8 @@ const KEPT: usize = 8;
 /// the time when an app says what it shows.
 pub(crate) struct Text {
     layout: TextLayout,
+    /// Before the text.
+    pub(crate) icon: Option<TextLayout>,
     /// How wide it can be now.
     width: f32,
     least: Option<f32>,
@@ -27,6 +29,7 @@ impl Text {
     pub(crate) fn new(layout: TextLayout) -> Self {
         Self {
             layout,
+            icon: None,
             width: ONE_LINE,
             least: None,
             sizes: Vec::new(),
