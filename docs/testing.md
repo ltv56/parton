@@ -59,6 +59,19 @@ cargo run --release -p effect-example
 - Lock the screen and unlock it while drops are flying. The bar is still there.
 - Right-click it. It closes, the terminal shows no error, and the exit code is 0.
 
+## The list of tasks
+
+```sh
+cargo run -p parton-ui --example tasks -- tasks.txt
+```
+
+- Write a task and press Enter, a few times. Each new one is on top, and you can go on writing.
+- Tab goes through everything. In a field it selects the text, so that you can write over it.
+- Choose a task. Its text and when it is for can be changed at the bottom.
+- Ctrl+N, Ctrl+F, F2, Delete in the list, and Ctrl+Z do what the comment at the top of the example says, also while you write in a field, where Delete and Ctrl+Z are for its text.
+- Ctrl+C, Ctrl+V and an input method work in the fields.
+- Close it and run it again. Everything is still there.
+
 ## Memory
 
 A small window should stay near 10 MiB of private memory after a hundred frames, and no graphics driver should be loaded. Compare a release build before and after the change, on the same machine, at least three runs each.

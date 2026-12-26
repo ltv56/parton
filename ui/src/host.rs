@@ -38,6 +38,55 @@ use crate::{Accessibility, Area, FieldEvent, Fields, Item, Key, Menus, Theme, Ui
 ///
 /// Destroy the window before you drop it.
 ///
+/// ```no_run
+/// use std::cell::RefCell;
+/// use std::rc::Rc;
+///
+/// use parton_ui::{Button, Event, Group, Host, Label};
+/// use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+/// use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, PostQuitMessage, WM_DESTROY};
+///
+/// thread_local! {
+///     static HOST: RefCell<Option<Rc<Host<Id>>>> = const { RefCell::new(None) };
+/// }
+///
+/// #[derive(Clone, PartialEq)]
+/// enum Id {
+///     Add,
+/// }
+///
+/// /// Call it after you made the window and before you show it.
+/// fn run(hwnd: HWND) -> windows::core::Result<()> {
+///     let host = Rc::new(Host::new(hwnd.0)?);
+///     HOST.set(Some(host.clone()));
+///     let mut count = 0;
+///     loop {
+///         host.show(|_| {
+///             Group::row()
+///                 .padding(20.0)
+///                 .with(Label::new(format!("{count} so far")).fill())
+///                 .with(Button::new(Id::Add, "Add"))
+///         });
+///         match host.next_event()? {
+///             Some(Event::Clicked(Id::Add)) => count += 1,
+///             Some(_) => {}
+///             None => return Ok(()),
+///         }
+///     }
+/// }
+///
+/// unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+///     let host = HOST.with_borrow(Clone::clone);
+///     if let Some(answer) = host.and_then(|host| unsafe { host.message(msg, w.0, l.0) }) {
+///         return LRESULT(answer);
+///     }
+///     if msg == WM_DESTROY {
+///         unsafe { PostQuitMessage(0) };
+///     }
+///     unsafe { DefWindowProcW(hwnd, msg, w, l) }
+/// }
+/// ```
+///
 /// Without it you can do the same with [`Ui`], [`Fields`], [`Menus`] and [`Accessibility`], for a window that also
 /// has other things in it.
 pub struct Host<Id> {
