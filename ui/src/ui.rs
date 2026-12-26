@@ -140,6 +140,8 @@ struct Old<Id> {
     number: usize,
     /// None when the new one has it.
     text: Cell<Option<Text>>,
+    /// One of the new ones goes on with it.
+    taken: Cell<bool>,
     look: Look,
     area: Area,
     window: Option<Area>,
@@ -154,6 +156,7 @@ impl<Id> Old<Id> {
             control: shown.control,
             number: shown.number,
             text: Cell::new(Some(shown.text)),
+            taken: Cell::new(false),
             look: shown.look,
             area: shown.area,
             window: shown.window,
@@ -395,7 +398,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 // They have no name, so the first one stays the first one.
                 Control::Label(_) => labels.next(),
                 Control::Progress(_) => lines.next(),
-                _ => before.iter().find(|old| old.control.id() == control.id()),
+                // Two should not have the same `id`. When they do, they still need two numbers.
+                _ => before
+                    .iter()
+                    .find(|old| old.control.id() == control.id() && !old.taken.replace(true)),
             };
             let on = control.part();
             let (number, mut look) =

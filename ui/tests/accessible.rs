@@ -45,6 +45,7 @@ const WRITE: u32 = WM_APP + 5;
 const HIDE: u32 = WM_APP + 6;
 const LIST: u32 = WM_APP + 7;
 const CHOOSE: u32 = WM_APP + 8;
+const TWINS: u32 = WM_APP + 9;
 
 struct App {
     ui: Ui<&'static str>,
@@ -172,6 +173,14 @@ unsafe extern "system" fn wnd_proc(
                 let row = Group::row().with(list.scroll("list"));
                 app.ui.set_size((300.0, 100.0), app.now);
                 app.ui.show(row.with(Button::new("save", "Save")), app.now);
+            });
+        }
+        TWINS => {
+            with_app(|app| {
+                let row = Group::row()
+                    .with(Button::new("save", "One"))
+                    .with(Button::new("save", "Two"));
+                app.ui.show(row, app.now);
             });
         }
         CHOOSE => {
@@ -545,6 +554,21 @@ fn a_screen_reader_goes_through_what_scrolls() {
     unsafe { SendMessageW(window.hwnd(), LIST, None, None) };
     assert_eq!(names(&list).last().unwrap(), "h");
     assert!(window.clicked.try_recv().is_err());
+}
+
+/// A mistake of the app, but a screen reader should not end it.
+#[test]
+fn two_with_the_same_id_do_not_crash() {
+    let (window, client) = (Window::new(), automation());
+    let names = || {
+        let all = controls(&client, &window).into_iter();
+        all.map(|(name, _)| name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(), ["Save", "Cancel"]);
+    for _ in 0..2 {
+        window.post(TWINS);
+        assert!(soon(|| names() == ["One", "Two"]));
+    }
 }
 
 #[test]
