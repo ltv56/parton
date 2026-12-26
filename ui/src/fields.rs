@@ -53,6 +53,8 @@ pub struct Fields<Id> {
     /// What the inputs look like, and what it was made from.
     style: Option<(Rc<Style>, Source)>,
     events: VecDeque<(Id, FieldEvent)>,
+    /// The field that had the focus the last time. The window may have been left since.
+    focus: Option<Id>,
 }
 
 /// What the user did in a [`Field`](crate::Field).
@@ -72,7 +74,9 @@ pub struct FieldChanges(Vec<Change>);
 enum Change {
     /// With the style when anything else is new too.
     Place(Rc<Input>, Place, Option<Rc<Style>>),
+    /// None for the window itself.
     Focus(Option<Rc<Input>>, HWND),
+    Select(Rc<Input>),
     Remove(Rc<Input>),
 }
 
@@ -148,6 +152,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
             heard: Rc::default(),
             style: None,
             events: VecDeque::new(),
+            focus: None,
         }
     }
 
@@ -186,7 +191,9 @@ impl<Id: Clone + PartialEq> Fields<Id> {
         let focus = wanted
             .iter()
             .find(|(field, ..)| ui.focus() == Some(&field.id) && !field.kind.disabled);
-        let focus = focus.map(|(field, ..)| self.input(&field.id));
+        let id = focus.map(|(field, ..)| field.id.clone());
+        let focus = id.as_ref().map(|id| self.input(id));
+        let came = std::mem::replace(&mut self.focus, id.clone()) != id;
         // SAFETY: it only asks.
         let now = unsafe { GetFocus() };
         let ours = !now.is_invalid()
@@ -199,6 +206,12 @@ impl<Id: Clone + PartialEq> Fields<Id> {
         let to = focus.as_ref().map_or(self.window, |input| input.edit.get());
         if ours && now != to {
             changes.push(Change::Focus(focus.clone(), self.window));
+        }
+        // As everywhere in Windows, so that the user can write over it. Who clicks wants a place in it.
+        if let Some(input) = focus.as_ref().filter(|_| came && ui.focus_from_keys())
+            && input.kind.borrow().lines == 1
+        {
+            changes.push(Change::Select(input.clone()));
         }
         ui.set_typing(ours && focus.is_some());
         // After the focus went away from them, or Windows picks another place for it.
@@ -306,6 +319,11 @@ impl FieldChanges {
                     input.place(place);
                 }
                 Change::Remove(input) => input.remove(),
+                Change::Select(input) => {
+                    let all = (Some(WPARAM(0)), Some(LPARAM(-1)));
+                    // SAFETY: for a window that is gone it does nothing.
+                    unsafe { SendMessageW(input.edit.get(), EM_SETSEL, all.0, all.1) };
+                }
                 Change::Focus(input, window) => {
                     let to = input.map_or(window, |input| input.edit.get());
                     // SAFETY: for a window that is gone it fails.

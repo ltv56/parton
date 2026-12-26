@@ -153,7 +153,8 @@ unsafe extern "system" fn wnd_proc(
                     .step(5.0);
                 let column = Group::column()
                     .with(slider)
-                    .with(Progress::new("Download", 0.25));
+                    .with(Progress::new("Download", 0.25))
+                    .with(Progress::endless("Search"));
                 app.ui.show(column, app.now);
             });
         }
@@ -524,6 +525,16 @@ fn a_screen_reader_moves_a_slider_and_reads_a_progress() {
             .unwrap();
         assert_eq!(done.CurrentValue(), Ok(25.0));
         assert!(done.CurrentIsReadOnly().unwrap().as_bool());
+        // nobody knows how much of it is done
+        let endless = controls(&client, &window).remove(2).1;
+        assert_eq!(name(&endless), "Search");
+        assert_eq!(
+            endless.CurrentControlType(),
+            Ok(UIA_ProgressBarControlTypeId)
+        );
+        let done =
+            endless.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId);
+        assert!(done.is_err());
     }
     assert!(soon(|| {
         window.post(SLIDE);

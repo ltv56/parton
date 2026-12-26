@@ -20,14 +20,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   can be on a card with a soft shadow. With `scroll` it takes the height that is left,
   and the rest scrolls, with the wheel, a bar and the keyboard. A `Switch` is on or off,
   and a `Checkbox` has a text. In a `Picker` one of a few choices is chosen. A `Slider`
-  is for a number. `Progress` tells how much is done. A `Field` is for text, in one line
+  is for a number. `Progress` tells how much is done, or only that something is going on.
+  A `Field` is for text, in one line
   or several, or for a password: `Fields` puts an edit control of Windows into it, so
   input methods work. A button can have a tip. With `enabled(false)` controls are pale,
   or have the grey of a contrast theme, and are out of reach. `Ui::list` is for many
   rows, of which only those that can be seen are made, and the user can choose one. A
-  `Menu` is for one of many: `Menus` opens its list in a window of its own. A button can
+  `Menu` is for one of many: `Menus` opens its list in a window of its own, which comes
+  out of the button. A button can
   have an `Icon` from the font of Windows. A `Picture` shows an `Image`, which comes
   from a file or from pixels. `Ui::stale` tells which part of the window is out of date,
   so a frame draws only that. With `Theme::flowing`, parts that move leave a drop
-  behind, and the value of a slider comes out of its knob.
-- Four examples: an ordinary window, an overlay, an effect, and controls.
+  behind, and the value of a slider comes out of its knob. A `Host` runs all of it in a
+  window of the app: it takes the messages, and its `next_event` tells what the user did,
+  which includes keys for shortcuts.
+- Five examples: an ordinary window, an overlay, an effect, controls, and a small app for
+  things to do.
