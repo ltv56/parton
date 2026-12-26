@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use parton::animations_enabled;
 use parton_ui::{Button, Group, Key, Menu, Menus, Theme, Ui};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -231,4 +232,28 @@ fn it_goes_when_the_window_moves_or_goes_away() {
     let popup = app.open();
     app.menus = Menus::new(app.hwnd.0);
     assert!(!unsafe { IsWindow(Some(popup)) }.as_bool());
+}
+
+#[test]
+fn it_comes_out_of_the_button() {
+    let mut app = App::new(4, 0);
+    let area = app.ui.area(&1).unwrap();
+    let at = (area.left + 5.0, area.top + 5.0);
+    app.ui.mouse_down(at, app.now);
+    app.ui.mouse_up(at, app.now);
+    let mut tops = Vec::new();
+    for _ in 0..20 {
+        if let Some(changes) = app.menus.update(&mut app.ui, app.now) {
+            changes.apply().unwrap();
+        }
+        tops.push(place(app.popup().unwrap()).top);
+        app.now += Duration::from_millis(16);
+    }
+    assert!(tops.is_sorted(), "{tops:?}");
+    // then it stays, and costs nothing more
+    assert_eq!(tops[10..].iter().max(), tops[10..].iter().min());
+    assert!(!app.menus.needs_frame());
+    let way = tops[19] - tops[0];
+    assert_eq!(way > 0, animations_enabled(), "{tops:?}");
+    assert!(way < 20, "{tops:?}");
 }

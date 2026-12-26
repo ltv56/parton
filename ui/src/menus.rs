@@ -2,9 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::Once;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use parton::LayeredSurface;
+use parton::{LayeredSurface, Motion};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
@@ -15,9 +15,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
     GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, RegisterClassW, SW_SHOWNA,
-    SetWindowLongPtrW, ShowWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_NCDESTROY, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 use windows::core::{Result, w};
 use windows_text::{TextFormat, TextLayout};
@@ -38,6 +39,9 @@ const TICK: f32 = 30.0;
 const EDGE: f32 = 4.0;
 /// Only the rows have an `id`, and nobody asks for it.
 const LIST: usize = usize::MAX;
+/// How long it takes to come out of the button, and how far it moves.
+const COMES: Duration = Duration::from_millis(140);
+const WAY: f32 = 8.0;
 
 /// The list of the [`Menu`] that is open.
 ///
@@ -71,6 +75,10 @@ struct Popup {
     /// The one that the mouse went to. The list does not scroll for it, or it would run away from the mouse.
     pointed: Cell<Option<usize>>,
     place: Place,
+    /// From 0 to 1 while it comes out of the button.
+    came: Motion,
+    /// How far it was when `show` looked the last time.
+    at: Cell<f32>,
     heard: RefCell<Vec<Said>>,
 }
 
@@ -93,6 +101,8 @@ struct Place {
     scale: f32,
     /// Not all rows can be seen.
     scrolls: bool,
+    /// It is above the button.
+    up: bool,
 }
 
 /// In units of 1/96 inch from the top left corner of the window.
@@ -163,7 +173,7 @@ impl<Id: Clone + PartialEq> Menus<Id> {
     /// [`FrameTimer`](parton::FrameTimer), and [`update`](Self::update) draws.
     pub fn needs_frame(&self) -> bool {
         let popup = self.open.as_ref().map(|(_, popup)| popup);
-        popup.is_some_and(|popup| popup.ui.borrow().needs_frame())
+        popup.is_some_and(|popup| popup.at.get() < 1.0 || popup.ui.borrow().needs_frame())
     }
 }
 
@@ -198,6 +208,8 @@ impl Popup {
             ),
             now,
         );
+        let mut came = Motion::new(0.0);
+        came.ease_to(1.0, COMES, now);
         Rc::new(Self {
             owner,
             window: Cell::default(),
@@ -207,6 +219,8 @@ impl Popup {
             row: Cell::new(None),
             pointed: Cell::new(None),
             place,
+            came,
+            at: Cell::new(-1.0),
             heard: RefCell::default(),
         })
     }
@@ -270,7 +284,8 @@ impl Popup {
         if ui.wants_rows() {
             self.fill(&mut ui, now);
         }
-        ui.needs_frame()
+        let at = self.came.value(now);
+        self.at.replace(at) != at || ui.needs_frame()
     }
 
     fn fill(&self, ui: &mut Ui<usize>, now: Instant) {
@@ -306,18 +321,29 @@ impl Popup {
             return Ok(());
         }
         let place = self.place;
+        let at = self.at.get();
+        let opacity = (255.0 * at).round() as u8;
+        let way = ((1.0 - at) * WAY * place.scale).round() as i32;
+        let top = place.top + if place.up { way } else { -way };
+        let ui = self.ui.borrow();
+        if !first && !ui.needs_frame() {
+            // the same picture, somewhere else
+            LayeredSurface::set_opacity(window.0, opacity)?;
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            // SAFETY: the window is ours.
+            return unsafe { SetWindowPos(window, None, place.left, top, 0, 0, flags) };
+        }
         let mut surface = self.surface.borrow_mut();
         let surface = match &mut *surface {
             Some(surface) => surface,
             none => none.insert(LayeredSurface::new(place.scale * 96.0)?),
         };
-        let ui = self.ui.borrow();
         let now = Instant::now();
         surface.draw(
             window.0,
-            (place.left, place.top),
+            (place.left, top),
             (place.width as u32, place.height as u32),
-            255,
+            opacity,
             |frame| ui.draw(frame, now),
         )?;
         if first {
@@ -460,6 +486,7 @@ fn fit(button: RECT, size: (f32, f32), screen: RECT, scale: f32, around: f32) ->
         around: more as f32 / scale,
         scale,
         scrolls: height < wanted,
+        up,
     }
 }
 
