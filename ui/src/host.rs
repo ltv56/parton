@@ -21,11 +21,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClientRect, IsChild, IsIconic, IsWindowVisible, IsZoomed, MSG,
-    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
-    RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, TranslateMessage,
-    WM_CAPTURECHANGED, WM_CHAR, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN,
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
+    PostQuitMessage, QS_ALLINPUT, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
 };
 use windows::core::{BOOL, Error, Result, w};
 
@@ -284,14 +284,20 @@ impl<Id: Clone + PartialEq> Host<Id> {
         loop {
             let mut message = MSG::default();
             // One event at a time, and the app shows what came of it before the next message.
-            while self.events.borrow().is_empty() {
+            while self.events.borrow().is_empty() && !self.is_text_due() {
                 // SAFETY: the message is there for each of the calls.
                 unsafe {
                     if !PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                         break;
                     }
                     if message.message == WM_QUIT {
-                        return Ok(None);
+                        self.take_new();
+                        if self.events.borrow().is_empty() {
+                            return Ok(None);
+                        }
+                        // the app hears of the last change first
+                        PostQuitMessage(message.wParam.0 as i32);
+                        break;
                     }
                     if let Some(key) = self.key_from_field(&message) {
                         self.tell(Event::Key(key));
@@ -313,6 +319,18 @@ impl<Id: Clone + PartialEq> Host<Id> {
             }
             self.wait()?;
         }
+    }
+
+    /// Whether the app has to hear of a new text now. The next message can close the window, and the text is gone then.
+    fn is_text_due(&self) -> bool {
+        if !self.parts.borrow().fields.heard_something() {
+            return false;
+        }
+        let mut next = MSG::default();
+        // SAFETY: the message is there for the call, and stays in the queue.
+        let more = unsafe { PeekMessageW(&mut next, None, 0, 0, PM_NOREMOVE) }.as_bool();
+        // SAFETY: it only asks.
+        !(more && unsafe { IsChild(self.hwnd, next.hwnd) }.as_bool())
     }
 
     /// After the messages and not after each of them: a mouse sends many while it moves a slider.

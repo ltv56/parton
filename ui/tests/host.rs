@@ -180,6 +180,27 @@ fn a_field_says_that_its_text_changed() {
 }
 
 #[test]
+fn the_last_change_before_the_end_is_not_lost() {
+    let mut app = App::new();
+    app.key(VK_TAB);
+    app.key(VK_TAB);
+    app.events();
+    // both at once, as when the app was busy
+    app.key(VK_RIGHT);
+    app.post(WM_TIMER, 1, 0);
+    assert_eq!(app.events(), [Event::Value(2, 51.0)]);
+    app.key(VK_TAB);
+    app.events();
+    let edit = unsafe { GetFocus() };
+    for letter in ['a', 'b'] {
+        unsafe { PostMessageW(Some(edit), WM_CHAR, WPARAM(letter as usize), LPARAM(0)) }.unwrap();
+    }
+    app.post(WM_TIMER, 1, 0);
+    assert_eq!(app.events(), [Event::Typed(3)]);
+    assert_eq!(app.host.text(&3), "ab");
+}
+
+#[test]
 fn a_list_that_scrolls_asks_for_the_rows_it_does_not_have() {
     let mut app = App::new();
     app.post(

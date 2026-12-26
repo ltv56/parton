@@ -224,6 +224,11 @@ impl<Id: Clone + PartialEq> Fields<Id> {
         self.events.pop_front()
     }
 
+    /// Whether the user did something in a field since the last [`update`](Self::update).
+    pub(crate) fn heard_something(&self) -> bool {
+        !self.heard.0.borrow().is_empty()
+    }
+
     /// Empty when there is no such field.
     pub fn text(&self, id: &Id) -> String {
         let input = self.inputs.iter().find(|(input, _)| input == id);
