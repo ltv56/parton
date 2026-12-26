@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
 use parton_ui::{
-    Accessibility, Button, Checkbox, Field, FieldEvent, Fields, Group, Key, Label, Menu, Menus,
-    Picker, Progress, Slider, Switch, Theme, Ui,
+    Accessibility, Button, Checkbox, Field, FieldEvent, Fields, Group, Icon, Key, Label, Menu,
+    Menus, Picker, Progress, Slider, Switch, Theme, Ui,
 };
 use windows::Win32::Foundation::{
     HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
@@ -245,7 +245,7 @@ impl App {
         let add = Group::row()
             .gap(10.0)
             .with(Field::new(Id::NewTask, "New task").hint("New task"))
-            .with(Button::new(Id::Add, "Add").main());
+            .with(Button::new(Id::Add, "Add").icon(Icon::ADD).main());
         let list = self.ui.list(Id::List, self.tasks.len(), 42.0, |at| {
             let task = &self.tasks[at];
             let done = Checkbox::new(Id::Done(at), &*task.text, task.done);
@@ -263,7 +263,9 @@ impl App {
         let count = format!("{} tasks, {done} done", self.tasks.len());
         let below = Group::row()
             .with(Label::new(count).small().quiet().fill())
-            .with(Button::new(Id::Delete, "Delete").enabled(self.task.is_some()));
+            .with(
+                Button::only_icon(Id::Delete, Icon::DELETE, "Delete").enabled(self.task.is_some()),
+            );
         Group::column().with(add).with(list).with(below)
     }
 
