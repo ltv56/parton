@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 /// not change where the value is. Read the clock once for each frame and use that time for
 /// everything in it.
 ///
+/// When the user turned "Animation effects" off in the settings of Windows, every move goes to its target
+/// at once. Each one asks for that when it starts.
+///
 /// ```
 /// use parton::Motion;
 /// use std::time::{Duration, Instant};
@@ -66,16 +69,11 @@ impl Motion {
         }
     }
 
-    /// Moves from the current value to `target`: fast at first, then slower. A `duration` of zero
-    /// goes there at once.
-    pub fn ease_to(&mut self, target: f32, duration: Duration, now: Instant) {
+    pub(crate) fn ease(&mut self, target: f32, duration: Duration, now: Instant) {
         self.go(target, duration, now, Curve::EaseOut);
     }
 
-    /// Moves to `target` like a damped spring. The speed it already has carries over, so changing
-    /// the target halfway does not jerk. From a standstill it starts slowly and does not go too
-    /// far. When it comes in fast it can go past the target once, so clamp a value with a limit.
-    pub fn spring_to(&mut self, target: f32, duration: Duration, now: Instant) {
+    pub(crate) fn spring(&mut self, target: f32, duration: Duration, now: Instant) {
         // as stiff as it takes to be there in time
         let stiffness = 10.0 / duration.as_secs_f32();
         let spring = Spring {
@@ -86,11 +84,7 @@ impl Motion {
         self.go(target, duration, now, Curve::Spring { speed, spring });
     }
 
-    /// Moves to `target` like `spring`, which can swing past it. The speed it already has carries over.
-    ///
-    /// It takes as long as the spring needs to stand still, however far it is. One that would never do
-    /// that, such as without damping, goes there at once.
-    pub fn swing_to(&mut self, target: f32, spring: Spring, now: Instant) {
+    pub(crate) fn swing(&mut self, target: f32, spring: Spring, now: Instant) {
         // It is on this way already. Starting again would only make it last longer.
         let same = matches!(self.curve, Curve::Spring { spring: old, .. } if old == spring);
         if same && target == self.to && self.is_moving(now) {
@@ -105,9 +99,7 @@ impl Motion {
         );
     }
 
-    /// Adds `speed` to the speed it has, in units per second, and lets `spring` bring it back to its
-    /// target. Something that stands still wobbles, and something on its way gets there with a swing.
-    pub fn kick(&mut self, speed: f32, spring: Spring, now: Instant) {
+    pub(crate) fn push(&mut self, speed: f32, spring: Spring, now: Instant) {
         let speed = self.at(now).1 + speed;
         self.go(
             self.to,
@@ -115,6 +107,11 @@ impl Motion {
             now,
             Curve::Spring { speed, spring },
         );
+    }
+
+    /// Goes to where it is on its way to.
+    pub(crate) fn rest(&mut self) {
+        *self = Self::new(self.to);
     }
 
     fn go(&mut self, target: f32, duration: Duration, now: Instant, curve: Curve) {
@@ -263,7 +260,7 @@ mod tests {
     fn easing_slows_down_towards_the_target() {
         let start = Instant::now();
         let mut motion = Motion::new(60.0);
-        motion.ease_to(260.0, ms(200), start);
+        motion.ease(260.0, ms(200), start);
         assert_eq!(motion.value(start), 60.0);
         // seven eighths of the way in half the time
         assert_eq!(motion.value(start + ms(100)), 235.0);
@@ -278,9 +275,9 @@ mod tests {
     fn a_new_target_starts_from_the_current_value() {
         let start = Instant::now();
         let mut motion = Motion::new(0.0);
-        motion.ease_to(80.0, ms(200), start);
+        motion.ease(80.0, ms(200), start);
         let turn = start + ms(100);
-        motion.ease_to(-10.0, ms(50), turn);
+        motion.ease(-10.0, ms(50), turn);
         assert_eq!(motion.value(turn), 70.0);
         assert_eq!(motion.value(turn + ms(50)), -10.0);
     }
@@ -289,7 +286,7 @@ mod tests {
     fn no_duration_goes_there_at_once() {
         let now = Instant::now();
         let mut motion = Motion::new(0.0);
-        motion.ease_to(5.0, Duration::ZERO, now);
+        motion.ease(5.0, Duration::ZERO, now);
         assert_eq!(motion.value(now), 5.0);
         assert!(!motion.is_moving(now));
     }
@@ -298,7 +295,7 @@ mod tests {
     fn a_time_before_the_start_counts_as_the_start() {
         let start = Instant::now() + ms(500);
         let mut motion = Motion::new(1.0);
-        motion.ease_to(2.0, ms(100), start);
+        motion.ease(2.0, ms(100), start);
         assert_eq!(motion.value(start - ms(100)), 1.0);
         assert!(motion.is_moving(start - ms(100)));
     }
@@ -312,7 +309,7 @@ mod tests {
     fn a_spring_starts_slowly_and_ends_on_time() {
         let start = Instant::now();
         let mut motion = Motion::new(0.0);
-        motion.spring_to(100.0, ms(500), start);
+        motion.spring(100.0, ms(500), start);
         assert_eq!(motion.value(start), 0.0);
         assert!(step(&motion, start) < 0.1);
         let mut last = 0.0;
@@ -335,12 +332,12 @@ mod tests {
                 let turn = start + ms(turn);
                 let mut motion = Motion::new(0.0);
                 if springy {
-                    motion.spring_to(1000.0, ms(300), start);
+                    motion.spring(1000.0, ms(300), start);
                 } else {
-                    motion.ease_to(1000.0, ms(300), start);
+                    motion.ease(1000.0, ms(300), start);
                 }
                 let (value, before) = (motion.value(turn), step(&motion, turn - ms(1)));
-                motion.spring_to(0.0, ms(300), turn);
+                motion.spring(0.0, ms(300), turn);
                 assert_eq!(motion.value(turn), value);
                 let after = step(&motion, turn);
                 assert!((after - before).abs() < 1.0, "{before} then {after}");
@@ -353,8 +350,8 @@ mod tests {
     fn a_fast_spring_goes_past_the_target_once() {
         let start = Instant::now();
         let mut motion = Motion::new(0.0);
-        motion.ease_to(100.0, ms(100), start);
-        motion.spring_to(10.0, ms(300), start + ms(2));
+        motion.ease(100.0, ms(100), start);
+        motion.spring(10.0, ms(300), start + ms(2));
         let values = (3..302).map(|at| motion.value(start + ms(at)));
         let sides: Vec<bool> = values.map(|value| value > 10.0).collect();
         assert_eq!(
@@ -368,11 +365,11 @@ mod tests {
     fn a_spring_without_duration_goes_there_at_once() {
         let start = Instant::now();
         let mut motion = Motion::new(0.0);
-        motion.ease_to(100.0, ms(100), start);
-        motion.spring_to(5.0, Duration::ZERO, start + ms(10));
+        motion.ease(100.0, ms(100), start);
+        motion.spring(5.0, Duration::ZERO, start + ms(10));
         assert_eq!(motion.value(start + ms(10)), 5.0);
         // and it has no speed left to carry over
-        motion.spring_to(6.0, ms(100), start + ms(20));
+        motion.spring(6.0, ms(100), start + ms(20));
         assert!(step(&motion, start + ms(20)) < 0.02);
     }
 
@@ -396,8 +393,8 @@ mod tests {
         for spring in SPRINGS {
             let mut motion = Motion::new(20.0);
             // some speed at the start: 3 * 80 / 0.2 s = 1200 per second
-            motion.ease_to(100.0, ms(200), start);
-            motion.swing_to(50.0, spring, start);
+            motion.ease(100.0, ms(200), start);
+            motion.swing(50.0, spring, start);
             let (mut value, mut speed) = (20.0_f64, 1200.0_f64);
             let step = 1e-6;
             for at in 1..=900 {
@@ -423,7 +420,7 @@ mod tests {
     fn a_loose_spring_swings_past_the_target() {
         let start = Instant::now();
         let mut motion = Motion::new(0.0);
-        motion.swing_to(100.0, spring(430.0, 8.5), start);
+        motion.swing(100.0, spring(430.0, 8.5), start);
         let values: Vec<f32> = (0..1700).map(|at| motion.value(start + ms(at))).collect();
         let highest = values.iter().copied().fold(0.0, f32::max);
         // exp(-pi * 4.25 / 20.3) of the way too far
@@ -439,7 +436,7 @@ mod tests {
         let start = Instant::now();
         for spring in SPRINGS {
             let mut motion = Motion::new(0.0);
-            motion.swing_to(1000.0, spring, start);
+            motion.swing(1000.0, spring, start);
             let end = (0..).find(|&at| !motion.is_moving(start + ms(at))).unwrap();
             let left = |at| (motion.value(start + ms(at)) - 1000.0).abs();
             assert_eq!(left(end), 0.0);
@@ -455,10 +452,10 @@ mod tests {
         let start = Instant::now();
         for spring in SPRINGS {
             let mut motion = Motion::new(0.0);
-            motion.swing_to(1000.0, spring, start);
+            motion.swing(1000.0, spring, start);
             let turn = start + ms(70);
             let before = motion.at(turn);
-            motion.swing_to(-200.0, SPRINGS[0], turn);
+            motion.swing(-200.0, SPRINGS[0], turn);
             let after = motion.at(turn);
             assert!((before.0 - after.0).abs() < 0.01, "{before:?} {after:?}");
             assert!((before.1 - after.1).abs() < 0.1, "{before:?} {after:?}");
@@ -481,7 +478,7 @@ mod tests {
             (1e-30, 1e30),
         ] {
             let mut motion = Motion::new(0.0);
-            motion.swing_to(5.0, spring(stiffness, damping), now);
+            motion.swing(5.0, spring(stiffness, damping), now);
             assert_eq!(motion.value(now), 5.0, "{stiffness} {damping}");
             assert!(!motion.is_moving(now), "{stiffness} {damping}");
         }
@@ -492,11 +489,11 @@ mod tests {
         let start = Instant::now();
         for spring in SPRINGS {
             let mut motion = Motion::new(0.0);
-            motion.swing_to(100.0, SPRINGS[1], start);
+            motion.swing(100.0, SPRINGS[1], start);
             for at in [50, 90] {
                 let now = start + ms(at);
                 let before = motion.at(now);
-                motion.kick(-260.0, spring, now);
+                motion.push(-260.0, spring, now);
                 let after = motion.at(now);
                 assert!((after.0 - before.0).abs() < 0.001, "{before:?} {after:?}");
                 assert!(
@@ -512,7 +509,7 @@ mod tests {
     fn a_kick_makes_a_resting_number_wobble() {
         let start = Instant::now();
         let mut motion = Motion::new(7.0);
-        motion.kick(-260.0, spring(430.0, 8.5), start);
+        motion.push(-260.0, spring(430.0, 8.5), start);
         assert!(motion.is_moving(start));
         let values: Vec<f32> = (0..1700).map(|at| motion.value(start + ms(at))).collect();
         let lowest = values.iter().copied().fold(f32::MAX, f32::min);
@@ -530,7 +527,7 @@ mod tests {
     fn a_kick_does_nothing_without_a_spring_that_stops() {
         let now = Instant::now();
         let mut motion = Motion::new(7.0);
-        motion.kick(50.0, spring(100.0, 0.0), now);
+        motion.push(50.0, spring(100.0, 0.0), now);
         assert_eq!(motion.value(now + ms(5)), 7.0);
         assert!(!motion.is_moving(now));
     }
@@ -541,11 +538,11 @@ mod tests {
         for spring in SPRINGS {
             for factor in [0.5, 1.4, 1.85, 2.4] {
                 let mut usual = Motion::new(0.0);
-                usual.swing_to(100.0, spring, start);
-                usual.kick(-400.0, spring, start);
+                usual.swing(100.0, spring, start);
+                usual.push(-400.0, spring, start);
                 let mut fast = Motion::new(0.0);
-                fast.swing_to(100.0, spring.faster(factor), start);
-                fast.kick(-400.0 * factor, spring.faster(factor), start);
+                fast.swing(100.0, spring.faster(factor), start);
+                fast.push(-400.0 * factor, spring.faster(factor), start);
                 for at in (0..2_000).step_by(7) {
                     let time = Duration::from_millis(at);
                     let a = usual.value(start + time);
@@ -561,7 +558,7 @@ mod tests {
         let now = Instant::now();
         for factor in [0.0, -2.0, f32::NAN, f32::INFINITY] {
             let mut motion = Motion::new(0.0);
-            motion.swing_to(5.0, SPRINGS[0].faster(factor), now);
+            motion.swing(5.0, SPRINGS[0].faster(factor), now);
             assert_eq!(motion.value(now), 5.0, "{factor}");
             assert!(!motion.is_moving(now), "{factor}");
         }
@@ -571,10 +568,10 @@ mod tests {
     fn a_number_that_is_already_there_does_not_move() {
         let now = Instant::now();
         let ways: [fn(&mut Motion, Instant); 4] = [
-            |motion, now| motion.ease_to(3.0, ms(200), now),
-            |motion, now| motion.spring_to(3.0, ms(200), now),
-            |motion, now| motion.swing_to(3.0, SPRINGS[0], now),
-            |motion, now| motion.kick(0.0, SPRINGS[0], now),
+            |motion, now| motion.ease(3.0, ms(200), now),
+            |motion, now| motion.spring(3.0, ms(200), now),
+            |motion, now| motion.swing(3.0, SPRINGS[0], now),
+            |motion, now| motion.push(0.0, SPRINGS[0], now),
         ];
         for (index, way) in ways.iter().enumerate() {
             let mut motion = Motion::new(3.0);
@@ -584,7 +581,7 @@ mod tests {
         }
         // but it does when it only passes by
         let mut motion = Motion::new(3.0);
-        motion.kick(50.0, SPRINGS[0], now);
+        motion.push(50.0, SPRINGS[0], now);
         assert!(motion.is_moving(now));
     }
 
@@ -592,11 +589,11 @@ mod tests {
     fn asking_for_the_same_swing_again_changes_nothing() {
         let start = Instant::now();
         let mut once = Motion::new(0.0);
-        once.swing_to(100.0, SPRINGS[0], start);
+        once.swing(100.0, SPRINGS[0], start);
         // as for every message of a mouse that moves
         let mut often = once;
         for at in (0..1_500).step_by(10) {
-            often.swing_to(100.0, SPRINGS[0], start + ms(at));
+            often.swing(100.0, SPRINGS[0], start + ms(at));
         }
         for at in 0..2_000 {
             let now = start + ms(at);
@@ -604,7 +601,7 @@ mod tests {
             assert_eq!(often.is_moving(now), once.is_moving(now), "{at}");
         }
         // another spring does change it
-        often.swing_to(100.0, SPRINGS[5], start + ms(100));
+        often.swing(100.0, SPRINGS[5], start + ms(100));
         assert_ne!(often.value(start + ms(200)), once.value(start + ms(200)));
     }
 
@@ -612,9 +609,9 @@ mod tests {
     fn the_speed_is_how_fast_the_value_changes() {
         let start = Instant::now();
         let mut eased = Motion::new(0.0);
-        eased.ease_to(100.0, ms(400), start);
+        eased.ease(100.0, ms(400), start);
         let mut swung = Motion::new(0.0);
-        swung.swing_to(100.0, SPRINGS[0], start);
+        swung.swing(100.0, SPRINGS[0], start);
         for motion in [eased, swung] {
             for at in [5, 60, 170, 333] {
                 let (before, after) = (start + ms(at - 1), start + ms(at + 1));
@@ -631,7 +628,7 @@ mod tests {
     fn there_is_no_speed_before_the_start() {
         let start = Instant::now() + ms(100);
         let mut motion = Motion::new(0.0);
-        motion.ease_to(100.0, ms(400), start);
+        motion.ease(100.0, ms(400), start);
         assert_eq!(motion.speed(start - ms(1)), 0.0);
         assert!(motion.speed(start) > 0.0);
     }
