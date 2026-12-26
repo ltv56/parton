@@ -3,7 +3,7 @@ name = "parton-ui"
 version = "0.1.0"
 edition = "2024"
 # newer than for parton: older versions of accesskit_windows tell what is in a password field
-rust-version = "1.87"
+rust-version = "1.88"
 description = "Controls for windows drawn with Parton"
 repository = "https://github.com/ltv56/parton"
 license = "MIT"

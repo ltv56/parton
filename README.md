@@ -253,7 +253,7 @@ Found a hole? [SECURITY.md](SECURITY.md) says how to report it in private.
 
 ## Development
 
-Windows only, with Rust 1.85 or newer, and 1.87 for `parton-ui`. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks that CI runs and the rules for the code, [docs/testing.md](docs/testing.md) what to try by hand, and [CHANGELOG.md](CHANGELOG.md) what changed.
+Windows only, with Rust 1.85 or newer, and 1.88 for `parton-ui`. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks that CI runs and the rules for the code, [docs/testing.md](docs/testing.md) what to try by hand, and [CHANGELOG.md](CHANGELOG.md) what changed.
 
 ## License
 
