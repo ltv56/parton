@@ -4,15 +4,16 @@ use std::time::{Duration, Instant};
 
 use parton_ui::{Button, Group, Key, Menu, Menus, Theme, Ui};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GW_OWNER,
-    GetWindow, GetWindowRect, IsWindow, IsWindowVisible, MA_NOACTIVATE, MSG, PM_REMOVE,
-    PeekMessageW, PostMessageW, RegisterClassW, SW_SHOW, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WNDCLASSW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumThreadWindows, GW_OWNER,
+    GetClassNameW, GetWindow, GetWindowRect, IsWindow, IsWindowVisible, MA_NOACTIVATE, MSG,
+    PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, SW_SHOW, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WNDCLASSW, WS_POPUP,
 };
-use windows::core::w;
+use windows::core::{BOOL, w};
 
 #[path = "desktop/mod.rs"]
 mod desktop;
@@ -107,15 +108,23 @@ impl App {
     }
 
     fn popup(&self) -> Option<HWND> {
-        let mut popup = None;
-        while let Ok(next) = unsafe { FindWindowExW(None, popup, w!("PartonMenu"), None) } {
-            // other tests have theirs
-            if unsafe { GetWindow(next, GW_OWNER) } == Ok(self.hwnd) {
-                return Some(next);
+        // Only the windows of this thread: those of other tests come and go in the middle of a search.
+        unsafe extern "system" fn found(window: HWND, popup: LPARAM) -> BOOL {
+            let mut name = [0; 16];
+            unsafe {
+                let length = GetClassNameW(window, &mut name) as usize;
+                let is_popup = name[..length] == *w!("PartonMenu").as_wide();
+                if is_popup {
+                    *(popup.0 as *mut Option<HWND>) = Some(window);
+                }
+                (!is_popup).into()
             }
-            popup = Some(next);
         }
-        None
+        let mut popup = None;
+        let into = LPARAM(&raw mut popup as isize);
+        // it says false when it was stopped, so when there is one
+        let _ = unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(found), into) };
+        popup.filter(|popup| unsafe { GetWindow(*popup, GW_OWNER) } == Ok(self.hwnd))
     }
 
     /// In pixels from the top left corner of the popup.
