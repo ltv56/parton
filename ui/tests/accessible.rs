@@ -46,6 +46,7 @@ const HIDE: u32 = WM_APP + 6;
 const LIST: u32 = WM_APP + 7;
 const CHOOSE: u32 = WM_APP + 8;
 const TWINS: u32 = WM_APP + 9;
+const TWO_LISTS: u32 = WM_APP + 11;
 const HIGH: u32 = WM_APP + 10;
 
 struct App {
@@ -196,6 +197,18 @@ unsafe extern "system" fn wnd_proc(
                 };
                 let list = app.ui.list("high", 3, 30.0, row);
                 app.ui.show(list.chosen("High", Some(0)), app.now);
+            });
+        }
+        TWO_LISTS => {
+            with_app(|app| {
+                app.ui.set_size((300.0, 100.0), app.now);
+                let list = |app: &App| {
+                    let row = |at: usize| Label::new(format!("Row {at}"));
+                    let list = app.ui.list("twin", 20, 40.0, row);
+                    list.chosen("Twin", None)
+                };
+                let row = Group::row().with(list(app)).with(list(app));
+                app.ui.show(row, app.now);
             });
         }
         CHOOSE => {
@@ -572,6 +585,21 @@ fn a_screen_reader_goes_through_what_scrolls() {
 }
 
 /// A mistake of the app, but a screen reader should not end it.
+#[test]
+fn two_that_scroll_with_the_same_id_do_not_crash() {
+    let (window, client) = (Window::new(), automation());
+    assert_eq!(controls(&client, &window).len(), 2);
+    for _ in 0..3 {
+        window.post(TWO_LISTS);
+        let lists = || {
+            let all = controls(&client, &window).into_iter();
+            all.filter(|(name, _)| name == "Twin").count()
+        };
+        assert!(soon(|| lists() == 2));
+    }
+}
+
+/// The same for buttons.
 #[test]
 fn two_with_the_same_id_do_not_crash() {
     let (window, client) = (Window::new(), automation());

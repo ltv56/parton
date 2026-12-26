@@ -436,10 +436,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         });
         self.shown = shown.collect();
         self.tracks = content.tracks;
-        let scrolls = content.scrolls.into_iter();
-        let scrolls =
-            scrolls.map(|(id, rows)| Scroll::new(id, rows, &self.scrolls, &mut self.next));
-        self.scrolls = scrolls.collect();
+        let mut scrolls = Vec::new();
+        for (id, rows) in content.scrolls {
+            let scroll = Scroll::new(id, rows, &self.scrolls, &scrolls, &mut self.next);
+            scrolls.push(scroll);
+        }
+        self.scrolls = scrolls;
         for track in &mut self.tracks {
             // It is the one from before when it has the same first choice.
             let old = tracks.iter().find(|old| {

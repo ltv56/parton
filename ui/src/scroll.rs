@@ -49,9 +49,17 @@ pub(crate) struct Scroll<Id> {
 }
 
 impl<Id: PartialEq> Scroll<Id> {
-    /// `next` is a number that nothing has yet.
-    pub(crate) fn new(id: Id, rows: Option<Rows>, before: &[Self], next: &mut usize) -> Self {
-        let old = before.iter().find(|old| old.id == id);
+    /// `done` are the others that are made already, and `next` is a number that nothing has yet.
+    pub(crate) fn new(
+        id: Id,
+        rows: Option<Rows>,
+        before: &[Self],
+        done: &[Self],
+        next: &mut usize,
+    ) -> Self {
+        // Two should not have the same `id`. When they do, they still need two numbers.
+        let is_free = |old: &Self| done.iter().all(|new| new.number != old.number);
+        let old = before.iter().find(|old| old.id == id && is_free(old));
         let mut new = || {
             *next += 1;
             *next - 1
