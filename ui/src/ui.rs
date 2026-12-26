@@ -943,6 +943,49 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         next
     }
 
+    /// Whether a key does something here, also when it is at the end of its way. None is Enter or the Space key.
+    pub(crate) fn uses(&self, key: Option<Key>) -> bool {
+        if self.menu.is_some() {
+            return true;
+        }
+        let focus = self.focus_at();
+        let control = focus.map(|at| &self.shown[at].control);
+        let slides = control.is_some_and(|control| control.as_slider().is_some());
+        let Some(key) = key else {
+            return control.is_some_and(|control| {
+                control.is_enabled() && !slides && !matches!(control, Control::Field(_))
+            });
+        };
+        let sideways = matches!(key, Key::Left | Key::Right);
+        let page = matches!(key, Key::PageUp | Key::PageDown);
+        if slides || !page && focus.is_some_and(|at| self.track_of(at).is_some()) {
+            return true;
+        }
+        if matches!(control, Some(Control::Menu(_))) && matches!(key, Key::Up | Key::Down) {
+            return true;
+        }
+        let list = focus.map(|at| self.row_of(at).map_or(at, |(list, _)| list));
+        if list
+            .and_then(|list| self.as_rows(list))
+            .is_some_and(|rows| rows.rows.count > 0)
+        {
+            return !sideways;
+        }
+        !sideways && self.can_scroll(focus.and_then(|at| self.shown[at].home.inside))
+    }
+
+    /// Whether there is something to scroll for [`scroll_with`](Self::scroll_with).
+    fn can_scroll(&self, inside: Option<usize>) -> bool {
+        let mut next = inside.or((!self.scrolls.is_empty()).then_some(0));
+        while let Some(at) = next {
+            if self.scrolls[at].thumb().is_some() {
+                return true;
+            }
+            next = self.scrolls[at].outer();
+        }
+        false
+    }
+
     /// From a list, or from something in one of its rows. Returns whether the key is for the list.
     fn go_to_row(&mut self, focus: usize, key: Key) -> bool {
         let (list, row) = match self.row_of(focus) {

@@ -131,7 +131,7 @@ pub enum Event<Id> {
     Entered(Id),
     /// A key that no control here wants, by its virtual-key code. A field that the user writes in keeps those for
     /// writing, and gives away the function keys and what goes with Ctrl. `GetKeyState` tells whether Ctrl and Shift
-    /// are down.
+    /// are down. Tab always moves the focus.
     Key(u16),
     /// Nothing for you to do but [`Host::show`]: a list scrolled to rows that it does not have yet, or there is
     /// another theme.
@@ -585,8 +585,6 @@ impl<Id: Clone + PartialEq> Host<Id> {
                     ui.focus_next(back);
                     return true;
                 }
-                // a key that stays down clicks once
-                VK_RETURN | VK_SPACE if repeated => return true,
                 VK_RETURN | VK_SPACE => None,
                 VK_ESCAPE => return ui.escape(now),
                 VK_LEFT => Some(Key::Left),
@@ -599,8 +597,13 @@ impl<Id: Clone + PartialEq> Host<Id> {
                 VK_END => Some(Key::End),
                 _ => return false,
             };
+            if !ui.uses(key) {
+                return false;
+            }
             match key {
                 Some(key) => ui.key(key),
+                // a key that stays down clicks once
+                None if repeated => return true,
                 None => ui.press_focused(now),
             }
         };

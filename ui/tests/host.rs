@@ -8,7 +8,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_F, VK_F2, VK_HOME, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_END, VK_F, VK_F2, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowThreadProcessId,
@@ -264,6 +265,43 @@ fn a_key_for_the_app_waits_for_the_row_before_it() {
     app.key(VK_DOWN);
     app.key(VK_DELETE);
     assert_eq!(app.events(), [Event::Row(4, 1), Event::Key(VK_DELETE.0)]);
+}
+
+#[test]
+fn the_app_gets_every_key_that_no_control_uses() {
+    let mut app = App::new();
+    let told = |key: VIRTUAL_KEY| Event::Key(key.0);
+    // nothing has the focus
+    for key in [VK_RETURN, VK_SPACE, VK_LEFT] {
+        app.key(key);
+        assert_eq!(app.events(), [told(key)]);
+        assert_eq!(KEY.replace(0), usize::from(key.0));
+    }
+    // Enter does nothing on a slider, and the arrows do nothing on a switch
+    app.host.focus(&2);
+    app.key(VK_RETURN);
+    app.key(VK_LEFT);
+    assert_eq!(app.events(), [told(VK_RETURN), Event::Value(2, 49.0)]);
+    app.host.focus(&1);
+    app.key(VK_RIGHT);
+    app.key(VK_RETURN);
+    assert_eq!(app.events(), [told(VK_RIGHT), Event::Clicked(1)]);
+    app.host.focus(&4);
+    app.key(VK_LEFT);
+    assert_eq!(app.events(), [told(VK_LEFT)]);
+}
+
+#[test]
+fn a_key_that_scrolls_is_not_for_the_app() {
+    let mut app = App::new();
+    app.key(VK_END);
+    // nothing is left to scroll, but the key is still the one for it
+    app.key(VK_END);
+    let events = app.events();
+    assert!(
+        events.iter().all(|event| *event == Event::Show),
+        "{events:?}"
+    );
 }
 
 #[test]
