@@ -526,11 +526,6 @@ fn node<Id: PartialEq>(
                     },
                     ..room(!in_column)
                 },
-                // next to a long text it stays as large as it is
-                Control::Picture(_) => Style {
-                    flex_shrink: 0.0,
-                    ..no_wider(in_column)
-                },
                 _ => no_wider(in_column),
             };
             leaf(tree, style, control, found)

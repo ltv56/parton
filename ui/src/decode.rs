@@ -67,7 +67,7 @@ pub(crate) fn decode(bytes: &[u8], largest: u32) -> Result<(u32, u32, Vec<u8>)> 
         let mut picture: IWICBitmapSource = convert.cast()?;
         let (mut width, mut height) = (0, 0);
         picture.GetSize(&mut width, &mut height)?;
-        let largest = largest.clamp(1, LARGEST);
+        let largest = largest.min(LARGEST);
         let longest = width.max(height);
         if longest > largest {
             let smaller = |side: u32| {
