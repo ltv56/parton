@@ -62,6 +62,8 @@ const RING: f32 = FOCUS_GAP + FOCUS_WIDTH + 1.0;
 /// DirectWrite fails.
 pub struct Ui<Id> {
     theme: Theme,
+    /// The same for what can't be used now, when it is not only pale.
+    off: Option<Theme>,
     layout: Option<Layout>,
     /// The size of the window.
     size: (f32, f32),
@@ -214,6 +216,7 @@ pub(crate) struct Look {
 impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn new(theme: Theme) -> Self {
         Self {
+            off: theme.turned_off(),
             theme,
             layout: None,
             size: (0.0, 0.0),
@@ -258,6 +261,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             shown.text = lay_out(&shown.control, &theme);
         }
         self.close_menu(now);
+        self.off = theme.turned_off();
         self.theme = theme;
         // it has the old font
         self.tip = None;
@@ -1519,9 +1523,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             window: self.size,
             opacity: 1.0,
         };
-        let pale = |enabled| Canvas {
-            opacity: if enabled { 1.0 } else { PALE },
-            ..canvas
+        let pale = |enabled| match &self.off {
+            _ if enabled => canvas,
+            Some(theme) => Canvas { theme, ..canvas },
+            None => Canvas {
+                opacity: PALE,
+                ..canvas
+            },
         };
         let focus = self.focus_at().filter(|_| self.focus_shown && self.active);
         for track in self.tracks.iter().filter(|track| !track.choices.is_empty()) {
@@ -1547,7 +1555,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             within(shown.window, shown.area, target, || match &shown.control {
                 Control::Button(button) => {
                     if button.main {
-                        canvas.cast(area, theme.button_radius, &theme.main_shadows)?;
+                        canvas.cast(area, theme.button_radius, &canvas.theme.main_shadows)?;
                     }
                     shown.draw_button((button.main, false), area, focused, &canvas)
                 }

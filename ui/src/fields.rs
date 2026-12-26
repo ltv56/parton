@@ -37,7 +37,6 @@ use windows::core::{HSTRING, w};
 
 use crate::field::{Kind, SIDE};
 use crate::scroll::wheel_lines;
-use crate::ui::PALE;
 use crate::{Area, Color, Theme, Ui};
 
 /// The texts of the [`Field`](crate::Field)s in a window.
@@ -609,7 +608,7 @@ impl Style {
             COLORREF(part(color.red, 0) | part(color.green, 8) | part(color.blue, 16))
         };
         let paper = color(theme.field);
-        let both = |ink| [color(ink), color(theme.field.mix(ink, PALE))];
+        let both = |ink| [color(ink), color(theme.off_ink(ink))];
         // SAFETY: the name outlives the call, and the DC is given back with the font it had.
         unsafe {
             let font = CreateFontW(
