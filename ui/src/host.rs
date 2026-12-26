@@ -143,6 +143,11 @@ impl<Id: Clone + PartialEq> Host<Id> {
         self.parts.borrow_mut().fields.set_text(id, text);
     }
 
+    /// Puts the focus on a control that is shown, as if the user went there with the Tab key.
+    pub fn focus(&self, id: &Id) {
+        self.parts.borrow_mut().ui.go_to(id);
+    }
+
     /// Call it first in your window procedure, and return what it gives. For None, go on as if it was not there.
     ///
     /// # Safety

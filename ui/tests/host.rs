@@ -207,6 +207,18 @@ fn a_key_that_no_control_wants_is_left_to_the_window() {
 }
 
 #[test]
+fn the_app_can_put_the_focus_on_a_control() {
+    let mut app = App::new();
+    app.host.focus(&1);
+    app.key(VK_SPACE);
+    assert_eq!(app.events(), [Event::Clicked(1)]);
+    // no such control
+    app.host.focus(&9);
+    app.key(VK_SPACE);
+    assert_eq!(app.events(), [Event::Clicked(1)]);
+}
+
+#[test]
 fn it_asks_for_the_theme_again_when_windows_has_new_colours() {
     let mut app = App::new();
     let asked = Rc::new(Cell::new(0));

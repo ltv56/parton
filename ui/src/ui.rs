@@ -971,6 +971,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         }
     }
 
+    /// As with the Tab key.
+    pub(crate) fn go_to(&mut self, id: &Id) {
+        if self.has(id) {
+            self.set_focus(Some(id.clone()), true);
+        }
+    }
+
     /// The user writes there, but it may be scrolled away.
     pub(crate) fn show_focus(&mut self) {
         self.reveal = true;
