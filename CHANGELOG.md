@@ -23,6 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   is for a number. `Progress` tells how much is done. A `Field` is for text, in one line
   or several, or for a password: `Fields` puts an edit control of Windows into it, so
   input methods work. A button can have a tip. With `enabled(false)` controls are pale
-  and out of reach. `Ui::stale` tells which part of the window is out of date, so a
+  and out of reach. `Ui::list` is for many rows, of which only those that can be seen
+  are made, and the user can choose one. `Ui::stale` tells which part of the window is out of date, so a
   frame draws only that.
 - Four examples: an ordinary window, an overlay, an effect, and controls.

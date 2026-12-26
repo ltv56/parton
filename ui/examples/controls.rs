@@ -49,6 +49,7 @@ const ASKED: u32 = WM_APP;
 #[derive(Clone, Copy, PartialEq)]
 enum Id {
     Settings,
+    Tasks,
     States,
     Page,
     Name,
@@ -64,6 +65,18 @@ enum Id {
     Password,
     Note,
     Off,
+    List,
+    /// The box in a row of the list.
+    Done(usize),
+    NewTask,
+    Add,
+    Delete,
+}
+
+struct Task {
+    text: String,
+    when: &'static str,
+    done: bool,
 }
 
 struct App {
@@ -81,6 +94,9 @@ struct App {
     text_size: f64,
     /// There is something to save.
     changed: bool,
+    tasks: Vec<Task>,
+    /// The chosen one.
+    task: Option<usize>,
 }
 
 thread_local! {
@@ -102,6 +118,8 @@ impl App {
             pinyin: true,
             text_size: 100.0,
             changed: true,
+            tasks: tasks(),
+            task: Some(1),
         };
         app.fields.set_text(&Id::Name, "Nguyễn Minh Ánh");
         app.show();
@@ -111,20 +129,24 @@ impl App {
     /// Says what is in the window, now that something changed.
     fn show(&mut self) {
         let title = match self.page {
+            Id::Tasks => "Tasks",
             Id::States => "States",
             _ => "Settings",
         };
         let pages = Picker::new("Pages", self.page)
             .choice(Id::Settings, "Settings")
+            .choice(Id::Tasks, "Tasks")
             .choice(Id::States, "States");
         let head = Group::row()
             .with(Label::new(title).title().fill())
             .with(pages);
         let page = match self.page {
-            Id::States => self.states(),
-            _ => self.settings(),
+            // the list scrolls by itself
+            Id::Tasks => self.tasks(),
+            Id::States => self.states().scroll(Id::Page),
+            _ => self.settings().scroll(Id::Page),
         };
-        let page = page.padding(20.0).padding_y(6.0).gap(12.0).scroll(Id::Page);
+        let page = page.padding(20.0).padding_y(6.0).gap(12.0);
         let window = Group::column()
             .gap(0.0)
             .with(Group::column().padding(20.0).padding_y(12.0).with(head))
@@ -201,7 +223,55 @@ impl App {
             .with(actions)
     }
 
-    /// What the other page has no use for.
+    fn tasks(&self) -> Group<Id> {
+        let add = Group::row()
+            .gap(10.0)
+            .with(Field::new(Id::NewTask, "New task").hint("New task"))
+            .with(Button::new(Id::Add, "Add").main());
+        let list = self.ui.list(Id::List, self.tasks.len(), 42.0, |at| {
+            let task = &self.tasks[at];
+            let done = Checkbox::new(Id::Done(at), &*task.text, task.done);
+            Group::row()
+                .padding(10.0)
+                .padding_y(0.0)
+                .with(Group::row().fill().with(done))
+                .with(Label::new(task.when).small().quiet())
+        });
+        let list = Group::column()
+            .card()
+            .padding(6.0)
+            .with(list.chosen("Tasks", self.task));
+        let done = self.tasks.iter().filter(|task| task.done).count();
+        let count = format!("{} tasks, {done} done", self.tasks.len());
+        let below = Group::row()
+            .with(Label::new(count).small().quiet().fill())
+            .with(Button::new(Id::Delete, "Delete").enabled(self.task.is_some()));
+        Group::column().with(add).with(list).with(below)
+    }
+
+    fn add_task(&mut self) {
+        let text = self.fields.text(&Id::NewTask);
+        if text.trim().is_empty() {
+            return;
+        }
+        self.fields.set_text(&Id::NewTask, "");
+        let task = Task {
+            text,
+            when: "Now",
+            done: false,
+        };
+        self.tasks.insert(0, task);
+        self.task = Some(0);
+    }
+
+    fn delete_task(&mut self) {
+        if let Some(at) = self.task {
+            self.tasks.remove(at);
+            self.task = self.tasks.len().checked_sub(1).map(|last| at.min(last));
+        }
+    }
+
+    /// What the other pages have no use for.
     fn states(&self) -> Group<Id> {
         let write = Group::column()
             .card()
@@ -247,6 +317,29 @@ impl App {
             self.ui.draw(frame, Instant::now())
         })
     }
+}
+
+/// Far more than the window can show.
+fn tasks() -> Vec<Task> {
+    let some = [
+        ("Ôn 20 từ tiếng Trung", "20:30"),
+        ("Reply to Ana about the invoice", "Today"),
+        ("聞き取りの練習", "Today"),
+        ("Back up the photos", "Tue"),
+        ("Đặt vé tàu về quê", "Wed"),
+        ("Read the chapter about springs", "Fri"),
+    ];
+    let task = |(at, (text, when)): (usize, &(&str, &'static str))| Task {
+        text: format!("{}. {text}", at + 1),
+        when,
+        done: at % 6 == 2,
+    };
+    some.iter()
+        .cycle()
+        .take(1000)
+        .enumerate()
+        .map(task)
+        .collect()
 }
 
 fn theme() -> Theme {
@@ -316,14 +409,23 @@ fn place_fields() {
 
 fn clicked(hwnd: HWND, id: Id) {
     let change = |app: &mut App| {
-        app.changed |= !matches!(id, Id::Settings | Id::States);
+        app.changed |= !matches!(id, Id::Settings | Id::Tasks | Id::States);
         match id {
             Id::Remind => app.remind = !app.remind,
             Id::Startup => app.startup = !app.startup,
             Id::Pinyin => app.pinyin = !app.pinyin,
             Id::System | Id::Light | Id::Dark => app.look = id,
             Id::Save => app.changed = false,
-            Id::Settings | Id::States => app.page = id,
+            Id::Settings | Id::Tasks | Id::States => app.page = id,
+            Id::Done(at) => app.tasks[at].done = !app.tasks[at].done,
+            // Enter or the space bar in the list
+            Id::List => {
+                if let Some(task) = app.task {
+                    app.tasks[task].done = !app.tasks[task].done;
+                }
+            }
+            Id::Add => app.add_task(),
+            Id::Delete => app.delete_task(),
             // The user let go of the slider. An app can save the value now.
             _ => {}
         }
@@ -505,14 +607,21 @@ fn run(hwnd: HWND) -> Result<()> {
             });
             follow_theme(hwnd);
         }
+        if let Some((_, row)) = with_app(|app| app.ui.new_row()).flatten() {
+            with_app(|app| {
+                app.task = Some(row);
+                app.show();
+            });
+        }
         place_fields();
-        while let Some((_, event)) = with_app(|app| app.fields.event()).flatten() {
+        while let Some((id, event)) = with_app(|app| app.fields.event()).flatten() {
             with_app(|app| {
                 app.changed = true;
                 app.show();
             });
             if event == FieldEvent::Entered {
-                clicked(hwnd, Id::Save);
+                let button = if id == Id::NewTask { Id::Add } else { Id::Save };
+                clicked(hwnd, button);
             }
         }
         let events = with_app(|app| app.accessibility.update(&app.ui)).flatten();
@@ -521,7 +630,14 @@ fn run(hwnd: HWND) -> Result<()> {
         }
         // nobody sees a minimized window, and it gets no WM_PAINT
         let seen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
-        let wait = with_app(|app| app.ui.tick(Instant::now())).flatten();
+        let wait = with_app(|app| {
+            let wait = app.ui.tick(Instant::now());
+            if app.ui.wants_rows() {
+                app.show();
+            }
+            wait
+        });
+        let wait = wait.flatten();
         // rounded up, or it would ask a few times just before
         let wait = wait.map_or(u32::MAX, |wait| wait.as_millis() as u32 + 1);
         let wanted = with_app(|app| app.ui.needs_frame()) == Some(true);
