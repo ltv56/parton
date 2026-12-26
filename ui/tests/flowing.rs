@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Surface, animations_enabled};
-use parton_ui::{Color, Group, Picker, Theme, Ui};
+use parton_ui::{Color, Group, Picker, Switch, Theme, Ui};
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 
 #[path = "../../tests/bitmap/mod.rs"]
@@ -35,7 +35,7 @@ fn shown(flowing: bool, now: Instant) -> Ui<u32> {
     ui
 }
 
-fn pixels(ui: &Ui<u32>, now: Instant) -> Vec<Vec<u32>> {
+fn picture(ui: &Ui<u32>, now: Instant) -> Bitmap {
     let bitmap = Bitmap::new(SIZE.0, SIZE.1);
     let surface = Surface::new(96.0).unwrap();
     let draw = |frame: &Frame| {
@@ -44,6 +44,11 @@ fn pixels(ui: &Ui<u32>, now: Instant) -> Vec<Vec<u32>> {
         ui.draw(frame, now)
     };
     bitmap.draw(&surface, draw).unwrap();
+    bitmap
+}
+
+fn pixels(ui: &Ui<u32>, now: Instant) -> Vec<Vec<u32>> {
+    let bitmap = picture(ui, now);
     let row = |y| (0..SIZE.0).map(|x| bitmap.pixel(x, y) & 0xFFFFFF).collect();
     (0..SIZE.1).map(row).collect()
 }
@@ -79,6 +84,36 @@ fn the_pill_leaves_a_drop_behind() {
 }
 
 #[test]
+fn the_knob_of_a_switch_does_it_too() {
+    if !animations_enabled() {
+        return;
+    }
+    let start = Instant::now();
+    let on_the_way = start + Duration::from_millis(70);
+    for to in [true, false] {
+        let [plain, flowing] = [false, true].map(|flowing| {
+            let mut ui = Ui::new(Theme {
+                flowing,
+                track: Color::rgb(0),
+                accent: Color::rgb(0),
+                knob: Color::rgb(PILL),
+                on_accent: Color::rgb(PILL),
+                knob_shadows: Vec::new(),
+                ..Theme::light()
+            });
+            ui.set_size((SIZE.0 as f32, SIZE.1 as f32), start);
+            ui.show(Switch::new(1, "Tối", !to), start);
+            ui.show(Switch::new(1, "Tối", to), start);
+            let end = pixels(&ui, start + Duration::from_secs(5));
+            (sides(&pixels(&ui, on_the_way)), end)
+        });
+        let width = |(left, right)| right - left;
+        assert!(width(flowing.0) > width(plain.0) + 3, "{plain:?}");
+        assert!(plain.1 == flowing.1);
+    }
+}
+
+#[test]
 fn it_ends_as_if_nothing_flowed() {
     let start = Instant::now();
     let end = start + Duration::from_secs(5);
@@ -105,7 +140,7 @@ fn it_is_drawn_until_the_drop_is_there() {
         show(&mut ui, 3, start);
         let mut frames = (0..60).map(|frame| start + Duration::from_millis(frame * 40));
         frames.position(|now| {
-            pixels(&ui, now);
+            picture(&ui, now);
             !ui.needs_frame()
         })
     };
