@@ -247,10 +247,11 @@ It follows the light, dark or contrast theme of Windows, or takes colours and si
 cargo run -p parton-ui --example controls
 ```
 
-[ui/examples/tasks.rs](ui/examples/tasks.rs) is a whole small app, a list of things to do with search, undo and shortcuts:
+Two small apps, a list of things to do ([ui/examples/tasks.rs](ui/examples/tasks.rs)) and a settings window ([ui/examples/settings.rs](ui/examples/settings.rs)):
 
 ```sh
 cargo run -p parton-ui --example tasks
+cargo run -p parton-ui --example settings
 ```
 
 For a window that also shows other things, leave out the `Host` and pass on the mouse, the keyboard and the frames to `Ui` yourself.

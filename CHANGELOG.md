@@ -34,5 +34,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   behind, and the value of a slider comes out of its knob. A `Host` runs all of it in a
   window of the app: it takes the messages, and its `next_event` tells what the user did,
   which includes keys for shortcuts.
-- Six examples: an ordinary window, an overlay, an effect, a button that counts, all
-  controls, and a small app for things to do. A guide goes through the one that counts.
+- Seven examples: an ordinary window, an overlay, an effect, a button that counts, all
+  controls, and two small apps, for things to do and for settings. A guide goes through the one that counts.

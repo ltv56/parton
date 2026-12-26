@@ -79,5 +79,6 @@ Two more things that are easy to forget:
 
 - [ui/examples/controls.rs](../ui/examples/controls.rs) has every control, and a light, dark and contrast look.
 - [ui/examples/tasks.rs](../ui/examples/tasks.rs) is a small app with a list, text fields, shortcuts and a file.
+- [ui/examples/settings.rs](../ui/examples/settings.rs) is a settings window. It also opens dialogs of Windows.
 - `cargo doc -p parton-ui --open` explains each control.
 - For a picture or a chart of your own next to the controls, use `Ui` without the host, and draw with `Surface`.
