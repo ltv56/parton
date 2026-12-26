@@ -1,13 +1,12 @@
 use std::cell::Cell;
-
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Motion, Spring};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT,
-    ID2D1DCRenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT, ID2D1DCRenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
@@ -24,8 +23,8 @@ use crate::stale::Stale;
 use crate::text::{ONE_LINE, Text};
 use crate::tip::Tip;
 use crate::{
-    Area, Checkbox, Field, Item, Label, List, Shadow, Slider, Switch, Theme, checkbox, field,
-    progress, slider, switch,
+    Area, Checkbox, Field, Icon, Item, Label, List, Shadow, Slider, Switch, Theme, checkbox, field,
+    icon, progress, slider, switch,
 };
 
 const SIDE: f32 = 15.0;
@@ -399,11 +398,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             before.filter(move |old: &&Old<Id>| kind(&old.control))
         };
         let mut labels = of_kind(|old| matches!(old, Control::Label(_)));
+        let mut pictures = of_kind(|old| matches!(old, Control::Picture(_)));
         let mut lines = of_kind(|old| matches!(old, Control::Progress(_)));
         let shown = content.controls.into_iter().map(|control| {
             let old = match &control {
                 // They have no name, so the first one stays the first one.
                 Control::Label(_) => labels.next(),
+                Control::Picture(_) => pictures.next(),
                 Control::Progress(_) => lines.next(),
                 // Two should not have the same `id`. When they do, they still need two numbers.
                 _ => before
@@ -1562,6 +1563,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     field::draw(area, focused, &canvas)
                 }
                 Control::Label(label) => shown.draw_label(label, target, theme),
+                Control::Picture(picture) => picture.draw(shown.area, target),
                 Control::Rows(rows) => {
                     let hot = self.hot.filter(|(list, _)| *list == shown.number);
                     let seen = shown
@@ -1677,7 +1679,7 @@ impl<Id> Control<Id> {
             Control::Field(field) => Some(&field.id),
             Control::Menu(menu) => Some(&menu.id),
             Control::Rows(rows) => Some(&rows.id),
-            Control::Label(_) | Control::Progress(_) => None,
+            Control::Label(_) | Control::Picture(_) | Control::Progress(_) => None,
         }
     }
 
@@ -1692,7 +1694,7 @@ impl<Id> Control<Id> {
             Control::Field(field) => !field.kind.disabled,
             Control::Menu(menu) => menu.enabled,
             Control::Rows(rows) => rows.rows.count > 0,
-            Control::Label(_) | Control::Progress(_) => false,
+            Control::Label(_) | Control::Picture(_) | Control::Progress(_) => false,
         }
     }
 
@@ -1722,6 +1724,7 @@ impl<Id> Control<Id> {
             Control::Button(_)
             | Control::Field(_)
             | Control::Label(_)
+            | Control::Picture(_)
             | Control::Menu(_)
             | Control::Rows(_) => false,
         })
@@ -1772,8 +1775,10 @@ impl<Id> Shown<Id> {
     /// edge of the next one is sharp too.
     fn measure(&mut self, room: f32, theme: &Theme) -> (f32, f32) {
         match &self.control {
-            Control::Button(_) => {
-                let width = self.text.metrics().width.ceil() + 2.0 * SIDE;
+            Control::Button(button) if button.no_text => (theme.button_height, theme.button_height),
+            Control::Button(button) => {
+                let icon = button.icon.map_or(0.0, |_| icon::SIZE + icon::GAP);
+                let width = self.text.metrics().width.ceil() + 2.0 * SIDE + icon;
                 (width, theme.button_height)
             }
             Control::Menu(_) => {
@@ -1799,6 +1804,7 @@ impl<Id> Shown<Id> {
                 (width + checkbox::TEXT, height.max(checkbox::HEIGHT))
             }
             Control::Label(label) => self.text.measure(room, label.one_line),
+            Control::Picture(picture) => picture.size,
         }
     }
 
@@ -1854,7 +1860,18 @@ impl<Id> Shown<Id> {
             (area.left + area.right) / 2.0,
             (area.top + area.bottom) / 2.0,
         );
-        let from = Vector2::new(area.left + SIDE, middle.y - text.metrics().height / 2.0);
+        let icon = text.icon.as_ref().map(|icon| {
+            let size = icon.metrics();
+            let alone = matches!(&self.control, Control::Button(button) if button.no_text);
+            let left = if alone {
+                middle.x - size.width / 2.0
+            } else {
+                area.left + SIDE
+            };
+            (icon, Vector2::new(left, middle.y - size.height / 2.0))
+        });
+        let left = area.left + SIDE + icon.as_ref().map_or(0.0, |_| icon::SIZE + icon::GAP);
+        let from = Vector2::new(left, middle.y - text.metrics().height / 2.0);
         let size = 1.0 - SQUEEZE * self.look.press.value(now);
         // SAFETY: the shape, the colours and the text outlive the calls, and the frame is open.
         unsafe {
@@ -1872,6 +1889,14 @@ impl<Id> Shown<Id> {
                 &brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
+            if let Some((icon, from)) = icon {
+                target.DrawTextLayout(
+                    from,
+                    icon.as_interface::<IDWriteTextLayout>(),
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
             let arrow = if arrow {
                 menu::draw_arrow(area, SIDE, self.look.on.value(now), &brush, target)
             } else {
@@ -1895,6 +1920,7 @@ struct Writing<'a> {
     one_line: bool,
     /// How far apart the lines are.
     spacing: LineSpacing,
+    icon: Option<Icon>,
 }
 
 fn writing<'a, Id>(control: &'a Control<Id>, theme: &Theme) -> Writing<'a> {
@@ -1904,16 +1930,25 @@ fn writing<'a, Id>(control: &'a Control<Id>, theme: &Theme) -> Writing<'a> {
         weight,
         one_line: true,
         spacing: LineSpacing::Default,
+        icon: None,
     };
     let lines = LineSpacing::Proportional(LINES);
     match control {
-        Control::Button(button) => ordinary(&button.text, if button.main { 600 } else { 500 }),
+        Control::Button(button) => Writing {
+            icon: button.icon,
+            ..ordinary(
+                if button.no_text { "" } else { &button.text },
+                if button.main { 600 } else { 500 },
+            )
+        },
         Control::Choice(choice) => ordinary(&choice.text, 500),
         Control::Menu(menu) => ordinary(menu.text(), 500),
         Control::Slider(slider) => ordinary(&slider.text, 600),
-        Control::Switch(_) | Control::Progress(_) | Control::Field(_) | Control::Rows(_) => {
-            ordinary("", 400)
-        }
+        Control::Switch(_)
+        | Control::Progress(_)
+        | Control::Field(_)
+        | Control::Picture(_)
+        | Control::Rows(_) => ordinary("", 400),
         Control::Checkbox(checkbox) => Writing {
             one_line: false,
             spacing: lines,
@@ -1933,6 +1968,7 @@ fn writing<'a, Id>(control: &'a Control<Id>, theme: &Theme) -> Writing<'a> {
                 weight,
                 one_line: label.one_line,
                 spacing,
+                icon: None,
             }
         }
     }
@@ -1948,12 +1984,17 @@ fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> Text {
             .with_word_wrapping(WordWrapping::NoWrap)
             .with_trimming(Trimming::Character);
         let text: Vec<_> = writing.text.lines().collect();
-        return Text::new(TextLayout::new(
+        let mut text = Text::new(TextLayout::new(
             &text.join(" "),
             &format,
             ONE_LINE,
             ONE_LINE,
         ));
+        text.icon = writing.icon.map(|Icon(glyph)| {
+            let format = TextFormat::new(&theme.icon_font, icon::SIZE);
+            TextLayout::new(&glyph.to_string(), &format, ONE_LINE, ONE_LINE)
+        });
+        return text;
     }
     Text::new(TextLayout::new(writing.text, &format, ONE_LINE, ONE_LINE))
 }

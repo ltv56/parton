@@ -311,6 +311,15 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node.set_value(label.text.as_str());
                 node
             }
+            Control::Picture(picture) => {
+                let mut node = Node::new(Role::Image);
+                if picture.name.is_empty() {
+                    node.set_hidden();
+                } else {
+                    node.set_label(picture.name.as_str());
+                }
+                node
+            }
         };
         if control.is_enabled() {
             node.add_action(Action::Focus);
@@ -322,7 +331,8 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
         } else if control.id().is_some() {
             node.set_disabled();
         }
-        if !control.tip().is_empty() {
+        // the tip of a button with only a picture is its name
+        if !control.tip().is_empty() && node.label() != Some(control.tip()) {
             node.set_description(control.tip());
         }
         if home.inside.is_some() {

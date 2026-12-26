@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
 use parton_ui::{
-    Accessibility, Button, Checkbox, Field, FieldEvent, Fields, Group, Key, Label, Menu, Menus,
-    Picker, Progress, Slider, Switch, Theme, Ui,
+    Accessibility, Button, Checkbox, Field, FieldEvent, Fields, Group, Icon, Image, Key, Label,
+    Menu, Menus, Picker, Picture, Progress, Slider, Switch, Theme, Ui,
 };
 use windows::Win32::Foundation::{
     HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
@@ -95,6 +95,7 @@ struct App {
     accessibility: Accessibility,
     fields: Fields<Id>,
     menus: Menus<Id>,
+    hills: Image,
     page: Id,
     /// One of `LANGUAGES`.
     language: usize,
@@ -125,6 +126,8 @@ impl App {
             accessibility: Accessibility::new(hwnd.0, ASKED),
             fields: Fields::new(hwnd.0),
             menus: Menus::new(hwnd.0),
+            // twice as large as it is shown, for a screen at 200%
+            hills: Image::read(include_bytes!("hills.png"), 192)?,
             language: 1,
             page: Id::Settings,
             look: Id::System,
@@ -245,7 +248,7 @@ impl App {
         let add = Group::row()
             .gap(10.0)
             .with(Field::new(Id::NewTask, "New task").hint("New task"))
-            .with(Button::new(Id::Add, "Add").main());
+            .with(Button::new(Id::Add, "Add").icon(Icon::ADD).main());
         let list = self.ui.list(Id::List, self.tasks.len(), 42.0, |at| {
             let task = &self.tasks[at];
             let done = Checkbox::new(Id::Done(at), &*task.text, task.done);
@@ -263,7 +266,9 @@ impl App {
         let count = format!("{} tasks, {done} done", self.tasks.len());
         let below = Group::row()
             .with(Label::new(count).small().quiet().fill())
-            .with(Button::new(Id::Delete, "Delete").enabled(self.task.is_some()));
+            .with(
+                Button::only_icon(Id::Delete, Icon::DELETE, "Delete").enabled(self.task.is_some()),
+            );
         Group::column().with(add).with(list).with(below)
     }
 
@@ -307,7 +312,20 @@ impl App {
             .with(Button::new(Id::Save, "Disabled").enabled(false))
             .with(Switch::new(Id::Remind, "Disabled", true).enabled(false))
             .with(Checkbox::new(Id::Pinyin, "Disabled", false).enabled(false));
-        Group::column().with(write).with(off)
+        let words = Group::column()
+            .fill()
+            .gap(4.0)
+            .with(Label::new("Buổi sáng trên đồi"))
+            .with(Label::new("hills.png, 360 × 240").small().quiet());
+        let hills = Picture::new(&self.hills, 96.0, 64.0).round(8.0);
+        let face = Picture::new(&self.hills, 48.0, 48.0).crop().round(24.0);
+        let pictures = Group::row()
+            .card()
+            .gap(14.0)
+            .with(hills.name("Hills in the morning"))
+            .with(words)
+            .with(face);
+        Group::column().with(write).with(off).with(pictures)
     }
 
     fn paint(&mut self, hwnd: HWND, hdc: HDC, part: RECT) -> Result<()> {

@@ -24,7 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   or several, or for a password: `Fields` puts an edit control of Windows into it, so
   input methods work. A button can have a tip. With `enabled(false)` controls are pale
   and out of reach. `Ui::list` is for many rows, of which only those that can be seen
-  are made, and the user can choose one. A `Menu` is
-  for one of many: `Menus` opens its list in a window of its own. `Ui::stale` tells which part of the window is out of date, so a
-  frame draws only that.
+  are made, and the user can choose one. A `Menu` is for one of many: `Menus` opens its
+  list in a window of its own. A button can have an `Icon` from the font of Windows. A
+  `Picture` shows an `Image`, which comes from a file or from pixels. `Ui::stale` tells
+  which part of the window is out of date, so a frame draws only that.
 - Four examples: an ordinary window, an overlay, an effect, and controls.
