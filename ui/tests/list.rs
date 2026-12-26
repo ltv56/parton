@@ -382,3 +382,16 @@ fn a_row_that_went_away_is_not_chosen() {
     app.show(now);
     assert_eq!(app.ui.new_row(), Some((LIST, 98)));
 }
+
+#[test]
+fn a_button_in_a_row_has_its_tip() {
+    let now = Instant::now();
+    let mut ui = Ui::new(Theme::light());
+    ui.set_size((300.0, 300.0), now);
+    let row = |at: usize| Group::row().with(Button::new(at, "Xóa").tip("Xóa việc này"));
+    let list = ui.list(LIST, 100, 40.0, row).chosen("Việc", None);
+    ui.show(list, now);
+    ui.mouse_moved(Some((10.0, 60.0)), now);
+    ui.mouse_moved(Some((11.0, 60.0)), now);
+    assert!(ui.tick(now).is_some());
+}

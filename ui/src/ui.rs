@@ -706,7 +706,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     fn with_tip(&self) -> Option<&Shown<Id>> {
         let shown = if self.mouse_last {
             let mouse = self.mouse?;
-            self.shown.iter().find(|shown| shown.is_at(mouse))
+            // what is in a row lies on the list
+            self.shown.iter().rfind(|shown| shown.is_at(mouse))
         } else {
             let focus = self.focus_at().filter(|_| self.focus_shown && self.active);
             focus.map(|at| &self.shown[at])
