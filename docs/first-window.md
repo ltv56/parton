@@ -55,6 +55,8 @@ while let Some(event) = host.next_event()? {
 }
 ```
 
+An error means that something could not be drawn. The `?` ends the app then, which is fine here. An app with something to lose can go on after it, as [ui/examples/tasks.rs](../ui/examples/tasks.rs) does.
+
 Call `show` after every event, also after the ones you do nothing with. A long list asks for its next rows that way.
 
 ## The messages
@@ -72,7 +74,7 @@ Clone the `Rc` as above, and don't keep `HOST` borrowed during the call: Windows
 
 Two more things that are easy to forget:
 
-- Call `SetProcessDpiAwarenessContext` before you make the window, or Windows stretches it and the text is blurry.
+- Call `SetProcessDpiAwarenessContext` before you make the window, or Windows stretches it and the text is blurry. The size of the window is in real pixels from then on, so multiply it by the scale of the screen.
 - Destroy the window before you drop the host. With the loop above that is so: it ends after `WM_DESTROY`.
 
 ## From here
