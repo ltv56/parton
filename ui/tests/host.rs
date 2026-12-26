@@ -7,8 +7,8 @@ use parton_ui::{Color, Event, Field, Group, Host, Label, Slider, Switch, Theme};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, SetFocus, VIRTUAL_KEY, VK_DELETE, VK_DOWN, VK_END, VK_RETURN, VK_RIGHT, VK_SPACE,
-    VK_TAB,
+    GetFocus, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN,
+    VK_END, VK_F, VK_F2, VK_HOME, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, PostMessageW, PostQuitMessage,
@@ -195,15 +195,55 @@ fn a_list_that_scrolls_asks_for_the_rows_it_does_not_have() {
 }
 
 #[test]
-fn a_key_that_no_control_wants_is_left_to_the_window() {
+fn a_key_that_no_control_wants_comes_out_of_the_loop() {
     let mut app = App::new();
     app.key(VK_DELETE);
-    assert_eq!(app.events(), []);
+    let delete = Event::Key(VK_DELETE.0);
+    assert_eq!(app.events(), [delete]);
+    // the window hears of it too
     assert_eq!(KEY.get(), usize::from(VK_DELETE.0));
-    KEY.set(0);
+    // the slider takes it
+    app.key(VK_TAB);
+    app.key(VK_TAB);
     app.key(VK_END);
+    assert_eq!(app.events(), [Event::Value(2, 100.0)]);
+    // these only go with others
+    app.key(VK_CONTROL);
+    app.key(VK_SHIFT);
+    assert_eq!(app.events(), []);
+}
+
+#[test]
+fn a_field_keeps_the_keys_that_it_needs() {
+    let mut app = App::new();
+    app.host.set_text(&3, "Ánh");
+    app.host.focus(&3);
+    app.show();
     app.events();
-    assert_eq!(KEY.get(), 0);
+    let edit = unsafe { GetFocus() };
+    assert_ne!(edit, app.hwnd);
+    let press = |key: VIRTUAL_KEY| {
+        let key = WPARAM(usize::from(key.0));
+        unsafe { PostMessageW(Some(edit), WM_KEYDOWN, key, LPARAM(0)) }.unwrap();
+    };
+    press(VK_HOME);
+    press(VK_DELETE);
+    press(VK_F2);
+    assert_eq!(app.events(), [Event::Key(VK_F2.0), Event::Typed(3)]);
+    assert_eq!(app.host.text(&3), "nh");
+    // Ctrl is down for the loop, which reads the state of the keys when it takes a message
+    let mut keys = [0; 256];
+    keys[usize::from(VK_CONTROL.0)] = 0x80;
+    unsafe { SetKeyboardState(&keys) }.unwrap();
+    press(VK_A);
+    press(VK_F);
+    assert_eq!(app.events(), [Event::Key(VK_F.0)]);
+    keys[usize::from(VK_MENU.0)] = 0x80;
+    unsafe { SetKeyboardState(&keys) }.unwrap();
+    // AltGr, which some keyboards need for letters
+    press(VK_F);
+    assert_eq!(app.events(), []);
+    unsafe { SetKeyboardState(&[0; 256]) }.unwrap();
 }
 
 #[test]

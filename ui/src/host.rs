@@ -15,16 +15,17 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VIRTUAL_KEY, VK_0, VK_9, VK_A, VK_C, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24,
+    VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP, VK_V, VK_X, VK_Y, VK_Z,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetClientRect, IsIconic, IsWindowVisible, IsZoomed, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterWindowMessageW,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, TranslateMessage, WM_CAPTURECHANGED, WM_CHAR,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSCOLORCHANGE,
+    DispatchMessageW, GetClientRect, IsChild, IsIconic, IsWindowVisible, IsZoomed, MSG,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, TranslateMessage,
+    WM_CAPTURECHANGED, WM_CHAR, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT,
+    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
 };
 use windows::core::{BOOL, Error, Result, w};
 
@@ -77,6 +78,10 @@ pub enum Event<Id> {
     Typed(Id),
     /// Enter in a field.
     Entered(Id),
+    /// A key that no control here wants, by its virtual-key code. A field that the user writes in keeps those for
+    /// writing, and gives away the function keys and what goes with Ctrl. `GetKeyState` tells whether Ctrl and Shift
+    /// are down.
+    Key(u16),
     /// Nothing for you to do but [`Host::show`]: a list scrolled to rows that it does not have yet, or there is
     /// another theme.
     Show,
@@ -164,7 +169,15 @@ impl<Id: Clone + PartialEq> Host<Id> {
             WM_MOUSEWHEEL => self.wheel(wparam, lparam),
             WM_KEYDOWN => {
                 let repeated = lparam & 1 << 30 != 0;
-                return self.key(VIRTUAL_KEY(wparam as u16), repeated).then_some(0);
+                let key = VIRTUAL_KEY(wparam as u16);
+                if self.key(key, repeated) {
+                    return Some(0);
+                }
+                // these only go with others
+                if !matches!(key, VK_CONTROL | VK_SHIFT | VK_MENU) {
+                    self.tell(Event::Key(key.0));
+                }
+                return None;
             }
             WM_CHAR => {
                 let letter = char::from_u32(wparam as u32)?;
@@ -226,6 +239,10 @@ impl<Id: Clone + PartialEq> Host<Id> {
                     }
                     if message.message == WM_QUIT {
                         return Ok(None);
+                    }
+                    if let Some(key) = self.key_from_field(&message) {
+                        self.tell(Event::Key(key));
+                        continue;
                     }
                     let _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
@@ -505,6 +522,26 @@ impl<Id: Clone + PartialEq> Host<Id> {
         };
         self.clicked(id);
         true
+    }
+
+    /// The windows of the fields get their keys from Windows, so those for the app are taken out before.
+    fn key_from_field(&self, message: &MSG) -> Option<u16> {
+        // SAFETY: they only ask.
+        let (ours, ctrl, alt) = unsafe {
+            (
+                IsChild(self.hwnd, message.hwnd).as_bool(),
+                GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+                GetKeyState(i32::from(VK_MENU.0)) < 0,
+            )
+        };
+        let key = VIRTUAL_KEY(message.wParam.0 as u16);
+        let function = (VK_F1.0..=VK_F24.0).contains(&key.0);
+        let letter = (VK_0.0..=VK_9.0).contains(&key.0) || (VK_A.0..=VK_Z.0).contains(&key.0);
+        // copy, paste, undo and so on
+        let edits = matches!(key, VK_A | VK_C | VK_V | VK_X | VK_Y | VK_Z);
+        // both together are AltGr, which some keyboards need for letters
+        let shortcut = ctrl && !alt && letter && !edits;
+        (message.message == WM_KEYDOWN && ours && (function || shortcut)).then_some(key.0)
     }
 
     fn new_dpi(&self, dpi: f32, suggested: RECT) {
