@@ -3,6 +3,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::core::Result;
 
+use crate::flow;
 use crate::ui::{Canvas, Look, draw_border, draw_focus};
 
 pub(crate) const SIZE: (f32, f32) = (48.0, 28.0);
@@ -61,7 +62,8 @@ pub(crate) fn draw(area: D2D_RECT_F, look: &Look, focused: bool, canvas: &Canvas
     let width = size + STRETCH * press;
     let left = area.left + GAP;
     // the shadow is drawn at whole pixels, and moved from there
-    let moved = on * (area.right - GAP - width - left);
+    let way = area.right - GAP - width - left;
+    let moved = on * way;
     let knob = round(D2D_RECT_F {
         left,
         top: area.top + GAP,
@@ -80,9 +82,23 @@ pub(crate) fn draw(area: D2D_RECT_F, look: &Look, focused: bool, canvas: &Canvas
         target.SetTransform(&(Matrix3x2::translation(moved, 0.0) * before));
         let drawn = canvas.cast(knob.rect, knob.radiusX, &theme.knob_shadows);
         brush.SetColor(&theme.knob.mix(theme.on_accent, mix).d2d());
-        target.FillRoundedRectangle(&knob, &brush);
+        // a pale one would be seen twice
+        let flows = theme.flowing && canvas.opacity == 1.0;
+        if !flows {
+            target.FillRoundedRectangle(&knob, &brush);
+        }
         target.SetTransform(&before);
         drawn?;
+        if flows {
+            let at = |moved| D2D_RECT_F {
+                left: knob.rect.left + moved,
+                right: knob.rect.right + moved,
+                ..knob.rect
+            };
+            let behind = at(way * look.behind.value(now));
+            let knob = round(at(moved));
+            flow::fill(&knob, behind, &brush, target)?;
+        }
         if focused {
             draw_focus(&track, theme, &brush, target);
         }

@@ -561,6 +561,7 @@ fn node<Id: PartialEq>(
                 home: Place::default(),
                 area: Area::default(),
                 at: Motion::new(chosen.unwrap_or(0) as f32),
+                behind: Motion::new(chosen.unwrap_or(0) as f32),
             });
             let style = Style {
                 padding: length(picker::GAP),

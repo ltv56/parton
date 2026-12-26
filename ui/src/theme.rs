@@ -82,6 +82,8 @@ pub struct Theme {
     pub off: Option<Color>,
     /// The line around the control that the keyboard is on.
     pub focus: Color,
+    /// Whether parts that move leave something behind that catches up, like a drop of water.
+    pub flowing: bool,
     pub font: String,
     /// For an [`Icon`](crate::Icon).
     pub icon_font: String,
@@ -323,6 +325,7 @@ impl Theme {
             border: Color::NONE,
             off: None,
             focus: Color::rgb(0xF4F3F7),
+            flowing: false,
             font: font(),
             icon_font: icon_font(),
             font_size: 14.5,

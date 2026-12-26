@@ -13,6 +13,7 @@ use windows::core::Result;
 use windows_text::{FontWeight, LineSpacing, TextFormat, TextLayout, Trimming, WordWrapping};
 
 use crate::accessibility::{CLICK, FOCUS, MOVE, SHOW};
+use crate::flow;
 use crate::layout::{Control, Layout, Place};
 use crate::list::{Choosing, Rows};
 use crate::menu::{self, Menu, Open};
@@ -211,6 +212,8 @@ pub(crate) struct Look {
     pub(crate) press: Motion,
     /// The same, for what can be on. For a slider it is where the knob is.
     pub(crate) on: Motion,
+    /// The same for the drop behind the knob of a switch.
+    pub(crate) behind: Motion,
 }
 
 impl<Id: Clone + PartialEq> Ui<Id> {
@@ -427,7 +430,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 Some(_) if matches!(control, Control::Progress(_)) => {
                     look.on.ease_to(on, FILL, now);
                 }
-                Some(_) => look.on.swing_to(on, PRESS, now),
+                Some(_) => {
+                    look.on.swing_to(on, PRESS, now);
+                    if self.theme.flowing && matches!(control, Control::Switch(_)) {
+                        look.behind.swing_to(on, flow::BEHIND, now);
+                    } else {
+                        look.behind = Motion::new(on);
+                    }
+                }
                 None => self.next += 1,
             }
             // To lay it out again takes most of the time here, and most texts stay as they are.
@@ -466,9 +476,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             };
             track.number = old.number;
             if let (Some(_), Some(chosen)) = (old.chosen, track.chosen) {
-                track.at = old.at;
+                (track.at, track.behind) = (old.at, old.behind);
                 if old.chosen != track.chosen {
                     track.at.swing_to(chosen as f32, PRESS, now);
+                    if self.theme.flowing {
+                        track.behind.swing_to(chosen as f32, flow::BEHIND, now);
+                    } else {
+                        track.behind = Motion::new(chosen as f32);
+                    }
                 }
             }
         }
@@ -1603,7 +1618,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         for shown in self.shown.iter().filter(|shown| shown.look.is_moving(now)) {
             self.touch(shown.moving(theme, now));
         }
-        for track in self.tracks.iter().filter(|track| track.at.is_moving(now)) {
+        for track in self.tracks.iter().filter(|track| track.is_moving(now)) {
             self.touch(self.around_track(track));
         }
         for scroll in self.scrolls.iter().filter(|scroll| scroll.is_moving()) {
@@ -1649,6 +1664,7 @@ impl Look {
             hover: Motion::new(0.0),
             press: Motion::new(0.0),
             on: Motion::new(on),
+            behind: Motion::new(on),
         }
     }
 
@@ -1669,7 +1685,7 @@ impl Look {
     }
 
     fn is_moving(&self, now: Instant) -> bool {
-        [&self.hover, &self.press, &self.on]
+        [&self.hover, &self.press, &self.on, &self.behind]
             .iter()
             .any(|motion| motion.is_moving(now))
     }

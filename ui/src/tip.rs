@@ -2,8 +2,10 @@ use std::time::{Duration, Instant};
 
 use parton::Motion;
 use windows::Foundation::Numerics::Vector2;
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT, ID2D1DCRenderTarget,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::core::Result;
@@ -122,21 +124,35 @@ pub(crate) fn draw(area: Area, text: &TextLayout, seen: f32, canvas: &Canvas) ->
         radiusX: RADIUS,
         radiusY: RADIUS,
     };
-    // SAFETY: the shape, the colours and the text outlive the calls, and the frame is open.
+    // SAFETY: the shape and the colours outlive the calls, and the frame is open.
+    let brush = unsafe { target.CreateSolidColorBrush(&theme.tip.d2d(), None)? };
+    // SAFETY: the same.
     unsafe {
-        let brush = target.CreateSolidColorBrush(&theme.tip.d2d(), None)?;
         brush.SetOpacity(seen);
         target.FillRoundedRectangle(&shape, &brush);
         draw_border(&shape, theme, &brush, target);
         brush.SetColor(&theme.on_tip.d2d());
+    }
+    write(area, text, &brush, target);
+    Ok(())
+}
+
+/// The text of a tip that has this place.
+pub(crate) fn write(
+    area: D2D_RECT_F,
+    text: &TextLayout,
+    brush: &ID2D1SolidColorBrush,
+    target: &ID2D1DCRenderTarget,
+) {
+    // SAFETY: the colour and the text outlive the call, and the frame is open.
+    unsafe {
         target.DrawTextLayout(
             Vector2::new(area.left + SIDE, area.top + TOP),
             text.as_interface::<IDWriteTextLayout>(),
-            &brush,
+            brush,
             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
         );
     }
-    Ok(())
 }
 
 /// Under the middle of the control, or above it when there is no room.
