@@ -25,12 +25,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, EC_LEFTMARGIN,
     EC_RIGHTMARGIN, EN_CHANGE, EN_SETFOCUS, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
-    GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, PRF_CLIENT, PostMessageW, RegisterClassW, SW_SHOWNA, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND, WM_CTLCOLOREDIT, WM_ENABLE, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT,
-    WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
+    GWL_STYLE, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetWindowLongPtrW, GetWindowLongW,
+    GetWindowTextLengthW, GetWindowTextW, PRF_CLIENT, PostMessageW, RegisterClassW, SW_SHOWNA,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowLongW, SetWindowPos,
+    SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CHAR, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_ENABLE, WM_ERASEBKGND, WM_KEYDOWN, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NCDESTROY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
 };
 use windows::core::{HSTRING, w};
 
@@ -139,8 +140,8 @@ impl<Id: Clone + PartialEq> Fields<Id> {
         let window = HWND(hwnd);
         // SAFETY: it only changes a number of the window. For no window it fails.
         unsafe {
-            let style = GetWindowLongPtrW(window, GWL_STYLE);
-            SetWindowLongPtrW(window, GWL_STYLE, style | WS_CLIPCHILDREN.0 as isize);
+            let style = GetWindowLongW(window, GWL_STYLE);
+            SetWindowLongW(window, GWL_STYLE, style | WS_CLIPCHILDREN.0 as i32);
         }
         Self {
             window,
@@ -446,11 +447,11 @@ impl Input {
                 let _ = DestroyWindow(host);
                 return;
             };
-            SetWindowLongPtrW(edit, GWLP_USERDATA, own as isize);
-            let ours = edit_procedure as *const () as isize;
-            let before = SetWindowLongPtrW(edit, GWLP_WNDPROC, ours);
+            SetWindowLongPtrW(edit, GWLP_USERDATA, own as _);
+            let ours = edit_procedure as *const ();
+            let before = SetWindowLongPtrW(edit, GWLP_WNDPROC, ours as _) as *const ();
             self.procedure
-                .set(std::mem::transmute::<isize, WNDPROC>(before));
+                .set(std::mem::transmute::<*const (), WNDPROC>(before));
             self.edit.set(edit);
             // Without this nobody can write more than 30,000 letters.
             SendMessageW(edit, EM_SETLIMITTEXT, Some(WPARAM(0)), None);
@@ -763,7 +764,7 @@ unsafe extern "system" fn host_procedure(
     unsafe {
         if msg == WM_NCCREATE {
             let own = (*(lparam.0 as *const CREATESTRUCTW)).lpCreateParams;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, own as isize);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, own as _);
             (*own.cast::<Input>()).host.set(hwnd);
         }
         let own = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Input;
