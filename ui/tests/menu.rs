@@ -1,6 +1,6 @@
 //! A menu: how it opens, and what the user chooses. Its window has tests of its own.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use parton_ui::{Button, Group, Key, Menu, Theme, Ui};
 
@@ -128,4 +128,44 @@ fn an_empty_one_does_not_open() {
     let mut ui = shown(Menu::new(1, "Ngôn ngữ", Some(3)), now);
     assert_eq!(click(&mut ui, 1, now), None);
     assert!(!ui.escape(now));
+}
+
+#[test]
+fn letters_go_to_a_choice() {
+    let now = Instant::now();
+    let fruits = ["Cam", "Chanh", "Chuối", "Ổi", "Đào"];
+    let new = || {
+        let menu = Menu::new(1, "Quả", Some(0));
+        let mut ui = shown(
+            fruits.iter().fold(menu, |menu, text| menu.choice(*text)),
+            now,
+        );
+        ui.focus_next(false);
+        ui
+    };
+    let write = |ui: &mut Ui<u32>, text: &str, pause: u64| {
+        let mut now = now;
+        for letter in text.chars() {
+            assert!(ui.letter(letter, now), "{letter}");
+            now += Duration::from_millis(pause);
+        }
+        ui.press_focused(now);
+        ui.new_row().map(|(_, row)| row)
+    };
+    // it opens too
+    assert_eq!(write(&mut new(), "đ", 0), Some(4));
+    assert_eq!(write(&mut new(), "chu", 100), Some(2));
+    // after a while it is a new word
+    assert_eq!(write(&mut new(), "chuđ", 2000), Some(4));
+    // the same letter goes on, and around
+    assert_eq!(write(&mut new(), "c", 100), Some(1));
+    assert_eq!(write(&mut new(), "cc", 100), Some(2));
+    assert_eq!(write(&mut new(), "ccc", 100), None);
+    // nothing begins with it, so it stays
+    assert_eq!(write(&mut new(), "đx", 100), Some(4));
+    // the space bar has done its work already, and Enter is a letter for Windows too
+    let mut ui = new();
+    assert!(!ui.letter(' ', now) && !ui.letter('\r', now) && !ui.escape(now));
+    ui.focus_next(false);
+    assert!(!ui.letter('c', now));
 }

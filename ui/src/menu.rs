@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
@@ -14,6 +16,8 @@ const ARROW: (f32, f32) = (4.0, 2.0);
 const ARROW_LINE: f32 = 1.6;
 /// How much wider it makes the button.
 pub(crate) const MORE: f32 = GAP + 2.0 * ARROW.0;
+/// After this long the next letter is a new word.
+const PAUSE: Duration = Duration::from_secs(1);
 /// How far Page Up and Page Down go.
 const PAGE: usize = 8;
 
@@ -41,11 +45,33 @@ pub(crate) struct Open<Id> {
     pub(crate) number: usize,
     /// Where the list is, in the units of the window. None when it is not known, or when it scrolls.
     pub(crate) card: Option<Area>,
+    /// What the user wrote to find a choice, and when.
+    pub(crate) written: Option<(String, Instant)>,
 }
 
 impl<Id> Open<Id> {
     pub(crate) fn row_number(&self, row: usize) -> usize {
         self.number + 1 + row
+    }
+
+    /// Where the user wants to go with one more letter.
+    pub(crate) fn write(&mut self, letter: char, choices: &[String], now: Instant) {
+        let before = self.written.take();
+        let before = before.filter(|(_, then)| now.saturating_duration_since(*then) < PAUSE);
+        let (mut word, _) = before.unwrap_or((String::new(), now));
+        word.extend(letter.to_lowercase());
+        // The same letter again and again goes from one to the next.
+        let first: String = letter.to_lowercase().collect();
+        let again = word.replace(&first, "").is_empty();
+        let (begin, from) = match self.row {
+            Some(row) if again => (&first, row + 1),
+            row => (&word, row.unwrap_or(0)),
+        };
+        let count = choices.len();
+        let mut rows = (0..count).map(|at| (from + at) % count);
+        let found = rows.find(|row| choices[*row].to_lowercase().starts_with(begin.as_str()));
+        self.row = found.or(self.row);
+        self.written = Some((word, now));
     }
 }
 

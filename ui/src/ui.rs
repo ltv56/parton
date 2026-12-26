@@ -1054,6 +1054,37 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.close_menu(now)
     }
 
+    /// For `WM_CHAR`. On a [`Menu`] it goes to the choice that begins with what the user writes, and opens it. False
+    /// when the letter is for the app.
+    pub fn letter(&mut self, letter: char, now: Instant) -> bool {
+        // these come from keys that did something already
+        if letter.is_control() || letter == ' ' {
+            return false;
+        }
+        if self.menu.is_none() {
+            let Some(id) = self.focus.clone().filter(|_| self.held.is_none()) else {
+                return false;
+            };
+            let enabled = self
+                .find(&id)
+                .is_some_and(|shown| shown.control.is_enabled());
+            if !enabled || !self.open_menu(&id, now) {
+                return false;
+            }
+        }
+        let Some(mut open) = self.menu.take() else {
+            // it has no choices
+            return true;
+        };
+        if let Some(Control::Menu(menu)) = self.find(&open.id).map(|shown| &shown.control) {
+            open.write(letter, &menu.choices, now);
+        }
+        self.menu = Some(open);
+        self.mouse_last = false;
+        self.version += 1;
+        true
+    }
+
     /// The menu that is open, where its button is, and the row that the mouse or the keyboard is on.
     pub(crate) fn menu(&self) -> Option<(&Menu<Id>, Area, Option<usize>)> {
         let open = self.menu.as_ref()?;
@@ -1095,6 +1126,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 row,
                 number,
                 card: None,
+                written: None,
             });
             self.version += 1;
         }
