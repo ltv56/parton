@@ -7,6 +7,7 @@
 mod accessibility;
 mod button;
 mod checkbox;
+mod decode;
 mod field;
 mod fields;
 mod icon;

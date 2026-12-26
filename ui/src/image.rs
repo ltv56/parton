@@ -1,6 +1,10 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use windows::core::Result;
+
+use crate::decode::decode;
+
 /// An app shows the same image in one or two sizes. More than this only pile up while the user resizes the window.
 const KEPT: usize = 4;
 
@@ -19,7 +23,7 @@ struct Inner {
 }
 
 /// Blue, green, red and how solid it is, with the colours multiplied by the last one. As Direct2D wants it.
-pub(crate) type Pixels = Arc<[u8]>;
+pub(crate) type Pixels = Arc<Vec<u8>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Key {
@@ -54,11 +58,21 @@ impl Image {
         Self::new(width, height, premultiplied.collect())
     }
 
-    fn new(width: u32, height: u32, pixels: Pixels) -> Self {
+    /// From the bytes of a PNG, a JPEG or any other file that Windows can read. It may take a while for a large photo,
+    /// so think of another thread.
+    ///
+    /// No side gets longer than `largest` pixels. An image takes 4 bytes for each pixel, so a photo from a phone takes
+    /// about 50 MB when it stays as large as it is.
+    pub fn read(bytes: &[u8], largest: u32) -> Result<Self> {
+        let (width, height, pixels) = decode(bytes, largest)?;
+        Ok(Self::new(width, height, pixels))
+    }
+
+    fn new(width: u32, height: u32, pixels: Vec<u8>) -> Self {
         Self(Arc::new(Inner {
             width,
             height,
-            pixels,
+            pixels: Arc::new(pixels),
             scaled: Mutex::default(),
         }))
     }
