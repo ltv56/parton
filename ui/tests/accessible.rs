@@ -6,8 +6,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use parton_ui::{
-    Accessibility, Button, Checkbox, Field, Fields, Group, Icon, Label, Menu, Picker, Progress,
-    Slider, Switch, Theme, Ui,
+    Accessibility, Button, Checkbox, Field, Fields, Group, Icon, Image, Label, Menu, Picker,
+    Picture, Progress, Slider, Switch, Theme, Ui,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
@@ -21,7 +21,7 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationValuePattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
     TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
     UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId,
-    UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
     UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
     UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_SliderControlTypeId,
     UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId,
@@ -52,6 +52,7 @@ const TWO_LISTS: u32 = WM_APP + 11;
 const HIGH: u32 = WM_APP + 10;
 const LANGUAGE: u32 = WM_APP + 12;
 const ICON: u32 = WM_APP + 13;
+const PICTURES: u32 = WM_APP + 14;
 
 struct App {
     ui: Ui<&'static str>,
@@ -198,6 +199,13 @@ unsafe extern "system" fn wnd_proc(
         ICON => {
             let button = Button::only_icon("delete", Icon::DELETE, "Delete");
             with_app(|app| app.ui.show(button, app.now));
+        }
+        PICTURES => {
+            let image = Image::from_rgba(1, 1, &[255; 4]);
+            let face = Picture::new(&image, 20.0, 20.0).name("Ánh");
+            let decoration = Picture::new(&image, 20.0, 20.0);
+            let both = Group::row().with(decoration).with(face);
+            with_app(|app| app.ui.show(both, app.now));
         }
         LANGUAGE => {
             with_app(|app| app.menu(0));
@@ -827,4 +835,16 @@ fn a_screen_reader_says_once_what_an_icon_means() {
     assert_eq!(name, "Delete");
     let button: IUIAutomationElement6 = button.cast().unwrap();
     assert_eq!(unsafe { button.CurrentFullDescription() }.unwrap(), "");
+}
+
+#[test]
+fn a_screen_reader_skips_a_picture_without_a_name() {
+    let (window, client) = (Window::new(), automation());
+    assert_eq!(controls(&client, &window).len(), 2);
+    window.post(PICTURES);
+    assert!(soon(|| controls(&client, &window).len() == 1));
+    let (name, picture) = controls(&client, &window).remove(0);
+    assert_eq!(name, "Ánh");
+    let kind = unsafe { picture.CurrentControlType() }.unwrap();
+    assert_eq!(kind, UIA_ImageControlTypeId);
 }

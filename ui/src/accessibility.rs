@@ -311,6 +311,15 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node.set_value(label.text.as_str());
                 node
             }
+            Control::Picture(picture) => {
+                let mut node = Node::new(Role::Image);
+                if picture.name.is_empty() {
+                    node.set_hidden();
+                } else {
+                    node.set_label(picture.name.as_str());
+                }
+                node
+            }
         };
         if control.is_enabled() {
             node.add_action(Action::Focus);

@@ -398,11 +398,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             before.filter(move |old: &&Old<Id>| kind(&old.control))
         };
         let mut labels = of_kind(|old| matches!(old, Control::Label(_)));
+        let mut pictures = of_kind(|old| matches!(old, Control::Picture(_)));
         let mut lines = of_kind(|old| matches!(old, Control::Progress(_)));
         let shown = content.controls.into_iter().map(|control| {
             let old = match &control {
                 // They have no name, so the first one stays the first one.
                 Control::Label(_) => labels.next(),
+                Control::Picture(_) => pictures.next(),
                 Control::Progress(_) => lines.next(),
                 // Two should not have the same `id`. When they do, they still need two numbers.
                 _ => before
@@ -1561,6 +1563,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     field::draw(area, focused, &canvas)
                 }
                 Control::Label(label) => shown.draw_label(label, target, theme),
+                Control::Picture(picture) => picture.draw(shown.area, target),
                 Control::Rows(rows) => {
                     let hot = self.hot.filter(|(list, _)| *list == shown.number);
                     let seen = shown
@@ -1676,7 +1679,7 @@ impl<Id> Control<Id> {
             Control::Field(field) => Some(&field.id),
             Control::Menu(menu) => Some(&menu.id),
             Control::Rows(rows) => Some(&rows.id),
-            Control::Label(_) | Control::Progress(_) => None,
+            Control::Label(_) | Control::Picture(_) | Control::Progress(_) => None,
         }
     }
 
@@ -1691,7 +1694,7 @@ impl<Id> Control<Id> {
             Control::Field(field) => !field.kind.disabled,
             Control::Menu(menu) => menu.enabled,
             Control::Rows(rows) => rows.rows.count > 0,
-            Control::Label(_) | Control::Progress(_) => false,
+            Control::Label(_) | Control::Picture(_) | Control::Progress(_) => false,
         }
     }
 
@@ -1721,6 +1724,7 @@ impl<Id> Control<Id> {
             Control::Button(_)
             | Control::Field(_)
             | Control::Label(_)
+            | Control::Picture(_)
             | Control::Menu(_)
             | Control::Rows(_) => false,
         })
@@ -1800,6 +1804,7 @@ impl<Id> Shown<Id> {
                 (width + checkbox::TEXT, height.max(checkbox::HEIGHT))
             }
             Control::Label(label) => self.text.measure(room, label.one_line),
+            Control::Picture(picture) => picture.size,
         }
     }
 
@@ -1939,9 +1944,11 @@ fn writing<'a, Id>(control: &'a Control<Id>, theme: &Theme) -> Writing<'a> {
         Control::Choice(choice) => ordinary(&choice.text, 500),
         Control::Menu(menu) => ordinary(menu.text(), 500),
         Control::Slider(slider) => ordinary(&slider.text, 600),
-        Control::Switch(_) | Control::Progress(_) | Control::Field(_) | Control::Rows(_) => {
-            ordinary("", 400)
-        }
+        Control::Switch(_)
+        | Control::Progress(_)
+        | Control::Field(_)
+        | Control::Picture(_)
+        | Control::Rows(_) => ordinary("", 400),
         Control::Checkbox(checkbox) => Writing {
             one_line: false,
             spacing: lines,

@@ -4,7 +4,9 @@ use taffy::{LayoutInput, LayoutOutput, Overflow, TaffyResult};
 
 use crate::list::{Choosing, Rows};
 use crate::picker::{self, Choice, Track};
-use crate::{Button, Checkbox, Field, Label, List, Menu, Picker, Progress, Slider, Switch};
+use crate::{
+    Button, Checkbox, Field, Label, List, Menu, Picker, Picture, Progress, Slider, Switch,
+};
 use crate::{scroll, slider};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
@@ -17,7 +19,7 @@ pub struct Area {
 }
 
 /// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Picker`], a [`Slider`], a [`Progress`],
-/// a [`Field`], a [`Label`] or a [`Group`].
+/// a [`Field`], a [`Menu`], a [`Label`], a [`Picture`] or a [`Group`].
 pub struct Item<Id>(What<Id>);
 
 enum What<Id> {
@@ -39,6 +41,7 @@ pub(crate) enum Control<Id> {
     Field(Field<Id>),
     Menu(Menu<Id>),
     Label(Label),
+    Picture(Picture),
     /// Behind the rows of a list.
     Rows(Choosing<Id>),
 }
@@ -337,6 +340,12 @@ impl<Id> From<Label> for Item<Id> {
     }
 }
 
+impl<Id> From<Picture> for Item<Id> {
+    fn from(picture: Picture) -> Self {
+        Self(What::Control(Control::Picture(picture)))
+    }
+}
+
 impl<Id> From<Group<Id>> for Item<Id> {
     fn from(group: Group<Id>) -> Self {
         Self(What::Group(group))
@@ -516,6 +525,11 @@ fn node<Id: PartialEq>(
                         height: auto(),
                     },
                     ..room(!in_column)
+                },
+                // next to a long text it stays as large as it is
+                Control::Picture(_) => Style {
+                    flex_shrink: 0.0,
+                    ..no_wider(in_column)
                 },
                 _ => no_wider(in_column),
             };
