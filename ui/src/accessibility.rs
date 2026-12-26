@@ -275,9 +275,12 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             Control::Progress(progress) => {
                 let mut node = Node::new(Role::ProgressIndicator);
                 node.set_label(progress.name.as_str());
-                node.set_numeric_value(f64::from(progress.part()) * 100.0);
-                node.set_min_numeric_value(0.0);
-                node.set_max_numeric_value(100.0);
+                // without a number it is one that has no end
+                if !progress.is_endless() {
+                    node.set_numeric_value(f64::from(progress.part()) * 100.0);
+                    node.set_min_numeric_value(0.0);
+                    node.set_max_numeric_value(100.0);
+                }
                 node
             }
             Control::Menu(menu) => {

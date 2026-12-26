@@ -359,12 +359,13 @@ impl<Id: Clone + PartialEq> Host<Id> {
             self.tell(Event::Show);
             return Ok(());
         }
-        // rounded up, or it would ask a few times just before
-        let wait = wait.map_or(u32::MAX, |wait| wait.as_millis() as u32 + 1);
         // Nobody sees a minimized window, and it gets no WM_PAINT.
         // SAFETY: they only ask.
         let seen =
             unsafe { IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() };
+        // Rounded up, or it would ask a few times just before.
+        let wait = wait.filter(|_| seen);
+        let wait = wait.map_or(u32::MAX, |wait| wait.as_millis() as u32 + 1);
         if seen && wants_frame && self.frame.get().is_none() {
             self.frame.set(Some(HANDLE(self.timer.next_frame()?)));
         }
