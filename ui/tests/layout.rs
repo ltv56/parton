@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use parton_ui::{Area, Button, Group, Item, Theme, Ui};
+use parton_ui::{Area, Button, Group, Item, Label, Theme, Ui};
 
 /// The places of the buttons 1, 2, 3 ... in a window of this size.
 fn places(content: impl Into<Item<u32>>, size: (f32, f32)) -> Vec<Area> {
@@ -124,4 +124,64 @@ fn a_new_size_or_theme_moves_what_is_shown() {
     ui.mouse_down((5.0, 50.0), now);
     assert_eq!(ui.mouse_up((5.0, 50.0), now), Some(2));
     assert_eq!(ui.area(&3), None);
+}
+
+#[test]
+fn a_group_can_have_a_width_of_its_own() {
+    let side = || Group::column().width(150.0).padding(10.0);
+    let page = || Group::column().fill().with(Button::new(2, "Page"));
+    let long = "A label that is a good deal longer than there is room for";
+    for side in [
+        side().with(Button::new(1, "Side")),
+        side().with(Button::new(1, "Side")).with(Label::new(long)),
+        side().with(Button::new(1, "Side")).fill(),
+        side().with(Button::new(1, "Side")).card(),
+        side().with(Button::new(1, "Side")).scroll(9),
+        side().with(Button::new(1, "Side")).scroll(9).card(),
+    ] {
+        let row = Group::row().gap(0.0).with(side).with(page());
+        let [side, page] = places(row, (400.0, 200.0))[..] else {
+            panic!("two buttons")
+        };
+        assert_eq!((side.left, page.left), (10.0, 150.0));
+    }
+}
+
+#[test]
+fn a_group_keeps_its_width_when_there_is_no_room() {
+    fn side() -> Group<u32> {
+        Group::column().width(150.0).with(Button::new(1, "Side"))
+    }
+    let row = |side, width| {
+        let page = Label::new("A label that is a good deal longer than there is room for");
+        let row = Group::row().gap(0.0).with(side).with(page.fill());
+        places(row.with(Button::new(2, "Go")), (width, 200.0))
+    };
+    let sides: [fn() -> Group<u32>; 3] = [side, || side().card(), || side().scroll(9)];
+    for side in sides {
+        assert_eq!(row(side(), 420.0)[1].right, 420.0);
+        assert!(row(side(), 100.0)[1].left > 150.0);
+    }
+}
+
+#[test]
+fn a_group_keeps_its_width_in_a_column() {
+    let narrow = Group::row()
+        .width(150.0)
+        .with(Group::row().fill())
+        .with(Button::new(1, "Right"));
+    let low = Group::column()
+        .width(150.0)
+        .with(Button::new(3, "Three"))
+        .scroll(9);
+    let column = Group::column()
+        .gap(0.0)
+        .with(narrow)
+        .with(Button::new(2, "Below"))
+        .with(low);
+    let [right, below, three] = places(column, (400.0, 90.0))[..] else {
+        panic!("three buttons")
+    };
+    assert_eq!((right.right, below.left, three.left), (150.0, 0.0, 0.0));
+    assert_eq!((below.top, three.top), (36.0, 72.0));
 }

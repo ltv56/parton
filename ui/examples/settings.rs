@@ -10,6 +10,7 @@ use std::{fs, io};
 
 use parton_ui::{
     Button, Checkbox, Event, Field, Group, Host, Icon, Label, Menu, Picker, Slider, Switch, Theme,
+    Ui,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
@@ -33,7 +34,8 @@ const OFTEN: [&str; 4] = ["Every hour", "Every day", "Every week", "Never"];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Id {
-    Page,
+    Pages,
+    Page(Page),
     Name,
     Folder,
     Often,
@@ -42,6 +44,12 @@ enum Id {
     Tell,
     Look(Look),
     Reset,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Backups,
+    App,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -69,11 +77,23 @@ struct App {
     host: Rc<Host<Id>>,
     file: Option<PathBuf>,
     settings: Settings,
+    page: Page,
 }
 
 thread_local! {
     /// For the window procedure.
     static HOST: RefCell<Option<Rc<Host<Id>>>> = const { RefCell::new(None) };
+}
+
+impl Page {
+    const ALL: [Self; 2] = [Self::Backups, Self::App];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Backups => "Backups",
+            Self::App => "This app",
+        }
+    }
 }
 
 impl Look {
@@ -171,6 +191,7 @@ impl App {
             host,
             settings: file.as_deref().map(Settings::load).unwrap_or_default(),
             file,
+            page: Page::Backups,
         };
         app.follow();
         Ok(app)
@@ -180,11 +201,37 @@ impl App {
     fn follow(&self) {
         let look = self.settings.look;
         self.host.set_theme(move || look.theme());
-        self.host.show(|_| self.content());
+        self.host.show(|ui| self.content(ui));
         self.host.set_text(&Id::Name, &self.settings.name);
     }
 
-    fn content(&self) -> Group<Id> {
+    /// The pages at the left, and the chosen one.
+    fn content(&self, ui: &Ui<Id>) -> Group<Id> {
+        let pages = ui.list(Id::Pages, Page::ALL.len(), 36.0, |at| {
+            let name = Label::new(Page::ALL[at].name()).one_line();
+            Group::row().padding(12.0).padding_y(0.0).with(name)
+        });
+        let chosen = Page::ALL.iter().position(|page| *page == self.page);
+        let side = Group::column()
+            .width(180.0)
+            .padding(12.0)
+            .with(pages.chosen("Pages", chosen));
+        let page = Group::column()
+            .fill()
+            .padding(20.0)
+            .gap(12.0)
+            .with(Label::new(self.page.name()).title());
+        let page = match self.page {
+            Page::Backups => page.with(self.backups()),
+            Page::App => page.with(self.app()).with(self.reset()),
+        };
+        Group::row()
+            .gap(0.0)
+            .with(side)
+            .with(page.scroll(Id::Page(self.page)))
+    }
+
+    fn backups(&self) -> Group<Id> {
         let all = &self.settings;
         let folder = match &*all.folder {
             "" => "No folder yet",
@@ -208,7 +255,7 @@ impl App {
             .gap(0.0)
             .with(row("Keep each one for").with(Label::new(days).quiet()))
             .with(keep);
-        let backup = Group::column()
+        Group::column()
             .card()
             .gap(14.0)
             .with(row("Name of this PC").with(Field::new(Id::Name, "Name of this PC")))
@@ -219,7 +266,11 @@ impl App {
                 Id::OnPower,
                 "Only while the PC is plugged in",
                 all.on_power,
-            ));
+            ))
+    }
+
+    fn app(&self) -> Group<Id> {
+        let all = &self.settings;
         let look = Picker::new("Look", Id::Look(all.look));
         let look = Look::ALL.into_iter().fold(look, |picker, look| {
             picker.choice(Id::Look(look), look.name())
@@ -228,24 +279,20 @@ impl App {
             .gap(16.0)
             .with(about("Tell me", "When a backup is done, or did not work"))
             .with(Switch::new(Id::Tell, "Tell me", all.tell));
-        let app = Group::column()
+        Group::column()
             .card()
             .gap(14.0)
             .with(row("Look").with(look))
-            .with(tell);
-        let reset = Group::row()
+            .with(tell)
+    }
+
+    fn reset(&self) -> Group<Id> {
+        let changed = self.settings != Settings::default();
+        Group::row()
             .card()
             .gap(16.0)
             .with(about("Reset", "Your backups stay where they are"))
-            .with(Button::new(Id::Reset, "Reset…").enabled(*all != Settings::default()));
-        Group::column()
-            .padding(20.0)
-            .gap(12.0)
-            .with(Label::new("Settings").title())
-            .with(backup)
-            .with(app)
-            .with(reset)
-            .scroll(Id::Page)
+            .with(Button::new(Id::Reset, "Reset…").enabled(changed))
     }
 
     fn handle(&mut self, event: Event<Id>) {
@@ -265,6 +312,10 @@ impl App {
             }
             Event::Clicked(Id::Reset) if wants_reset(self.hwnd) => {
                 *all = Settings::default();
+                self.follow();
+            }
+            Event::Row(Id::Pages, at) => {
+                self.page = Page::ALL[at];
                 self.follow();
             }
             Event::Row(Id::Often, often) => all.often = often,
@@ -333,7 +384,7 @@ fn main() -> Result<()> {
     let mut saved = app.settings.clone();
     while let Some(event) = app.host.next_event()? {
         app.handle(event);
-        app.host.show(|_| app.content());
+        app.host.show(|ui| app.content(ui));
         if app.settings != saved {
             saved = app.settings.clone();
             if let Some(Err(e)) = app.file.as_deref().map(|file| saved.save(file)) {
@@ -364,8 +415,8 @@ fn window() -> Result<HWND> {
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            (500.0 * scale) as i32,
-            (600.0 * scale) as i32,
+            (660.0 * scale) as i32,
+            (520.0 * scale) as i32,
             None,
             None,
             Some(instance),
