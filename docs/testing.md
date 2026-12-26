@@ -82,6 +82,8 @@ cargo run -p parton-ui --example settings -- settings.txt
 - Choose a folder, and open the dialog again and cancel it. While a dialog is open, the window behind it can't be used, and it is still drawn when you move the dialog over it.
 - Change the look, also with "System" and then in the settings of Windows. The title bar goes along.
 - Make the window low. The page scrolls, and Tab brings what has the focus into view.
+- Go to the other page and back, with the mouse, and with the arrow keys in the list at the left. The name of the PC is still there.
+- Make the window narrow. The list at the left stays as wide as it was.
 - Reset asks first. After "Yes" it is pale, because there is nothing left to reset.
 - Close it and run it again. Everything is as you left it.
 
