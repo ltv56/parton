@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use parton::Motion;
@@ -7,6 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::layout::Place;
+use crate::list::Rows;
 use crate::ui::{Canvas, sharp};
 use crate::{Area, Key};
 use windows::core::Result;
@@ -27,6 +29,8 @@ pub(crate) struct Scroll<Id> {
     pub(crate) number: usize,
     /// Where it is when the one around it is at its top.
     home: Place,
+    /// When it is a list.
+    pub(crate) rows: Option<Rows>,
     /// How high all that is in it is.
     content: f32,
     /// Where it is going, from 0 at the top.
@@ -44,12 +48,13 @@ pub(crate) struct Scroll<Id> {
 
 impl<Id: PartialEq> Scroll<Id> {
     /// `next` is a number that nothing has yet.
-    pub(crate) fn new(id: Id, before: &[Self], next: usize) -> Self {
+    pub(crate) fn new(id: Id, rows: Option<Rows>, before: &[Self], next: usize) -> Self {
         let old = before.iter().find(|old| old.id == id);
         Self {
             id,
             number: old.map_or(next, |old| old.number),
             home: Place::default(),
+            rows,
             content: 0.0,
             to: old.map_or(0.0, |old| old.to),
             at: old.map_or(Motion::new(0.0), |old| old.at),
@@ -82,6 +87,19 @@ impl<Id> Scroll<Id> {
             self.window = self.window.both(outer.window);
         }
         self.up = up + self.now;
+    }
+
+    /// The rows that can be seen now, when the list has this many.
+    pub(crate) fn rows_seen(&self, count: usize, height: f32) -> Range<usize> {
+        Rows::seen(count, height, self.now, self.height())
+    }
+
+    /// The user scrolled to rows that are not there.
+    pub(crate) fn wants_rows(&self) -> bool {
+        let Some(rows) = &self.rows else {
+            return false;
+        };
+        !rows.has(&self.rows_seen(rows.count, rows.height))
     }
 
     pub(crate) fn is_moving(&self) -> bool {

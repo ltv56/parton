@@ -15,6 +15,7 @@ use windows_text::{FontWeight, LineSpacing, TextFormat, TextLayout, Trimming, Wo
 
 use crate::accessibility::{CLICK, FOCUS, MOVE, SHOW};
 use crate::layout::{Control, Layout, Place};
+use crate::list::Rows;
 use crate::picker::{self, Choice, Track};
 use crate::scroll::Scroll;
 use crate::shadow::{Shadows, reach, scale};
@@ -22,8 +23,8 @@ use crate::stale::Stale;
 use crate::text::{ONE_LINE, Text};
 use crate::tip::Tip;
 use crate::{
-    Area, Button, Checkbox, Field, Item, Label, Shadow, Slider, Switch, Theme, checkbox, field,
-    progress, slider, switch,
+    Area, Button, Checkbox, Field, Item, Label, List, Shadow, Slider, Switch, Theme, checkbox,
+    field, progress, slider, switch,
 };
 
 const SIDE: f32 = 15.0;
@@ -411,9 +412,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.shown = shown.collect();
         self.tracks = content.tracks;
         let scrolls = content.scrolls.into_iter();
-        let scrolls = scrolls.map(|id| {
+        let scrolls = scrolls.map(|(id, rows)| {
             self.next += 1;
-            Scroll::new(id, &self.scrolls, self.next - 1)
+            Scroll::new(id, rows, &self.scrolls, self.next - 1)
         });
         self.scrolls = scrolls.collect();
         for track in &mut self.tracks {
@@ -449,6 +450,40 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.touch_changes(&before, &tracks, &frames);
         self.version += 1;
         self.follow_mouse(now);
+    }
+
+    /// Many rows of the same height, for [`show`](Self::show). It calls `row` only for those that can be seen now and a
+    /// few more, so a list of a hundred thousand takes no longer than one of twenty. `id` is how Parton knows how
+    /// far it was, as for [`Group::scroll`](crate::Group::scroll).
+    ///
+    /// When the user scrolls on, [`wants_rows`](Self::wants_rows) tells you to show again.
+    pub fn list<R: Into<Item<Id>>>(
+        &self,
+        id: Id,
+        count: usize,
+        height: f32,
+        row: impl FnMut(usize) -> R,
+    ) -> List<Id> {
+        let old = self.scrolls.iter().find(|scroll| scroll.id == id);
+        let seen = match old {
+            Some(scroll) => scroll.rows_seen(count, height),
+            // The first time it can't be higher than the window.
+            None => Rows::seen(count, height, 0.0, self.size.1),
+        };
+        let there = Rows::with_more(count, seen);
+        let items = there.clone().map(row).map(Into::into).collect();
+        let rows = Rows {
+            count,
+            height,
+            there,
+        };
+        List { id, rows, items }
+    }
+
+    /// Whether a [`List`] has rows to show that it did not have at the last [`show`](Self::show). Ask after
+    /// [`tick`](Self::tick), and then show again.
+    pub fn wants_rows(&self) -> bool {
+        self.scrolls.iter().any(Scroll::wants_rows)
     }
 
     /// For `WM_MOUSEMOVE`, and with None for `WM_MOUSELEAVE`.
