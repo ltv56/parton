@@ -964,6 +964,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.focus.as_ref()
     }
 
+    /// The Tab key or the app put it there, not the mouse.
+    pub(crate) fn focus_from_keys(&self) -> bool {
+        self.focus_shown
+    }
+
     /// The user clicked into it.
     pub(crate) fn focus_field(&mut self, id: &Id) {
         if self.focus.as_ref() != Some(id) && self.has(id) {

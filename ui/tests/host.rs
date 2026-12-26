@@ -175,8 +175,8 @@ fn a_field_says_that_its_text_changed() {
         unsafe { PostMessageW(Some(edit), msg, WPARAM(letter as usize), LPARAM(0)) }.unwrap();
     }
     assert_eq!(app.events(), [Event::Typed(3), Event::Entered(3)]);
-    let text = app.host.text(&3);
-    assert!(text.contains("aồ") && text.contains("Ánh"), "{text}");
+    // the Tab key selected the old text
+    assert_eq!(app.host.text(&3), "aồ");
 }
 
 #[test]
