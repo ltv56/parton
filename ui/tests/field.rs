@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::{
     BitBlt, GetDC, InvalidateRect, MapWindowPoints, ReleaseDC, SRCCOPY, UpdateWindow,
 };
 use windows::Win32::UI::Controls::{
-    EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_GETPASSWORDCHAR, EM_SETSEL, EM_UNDO,
+    EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_GETPASSWORDCHAR, EM_GETSEL, EM_SETSEL, EM_UNDO,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, IsWindowEnabled, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE,
@@ -302,6 +302,47 @@ fn tab_goes_in_and_out() {
     app.keys.clear();
     app.key(edits[0], VK_ESCAPE);
     assert_eq!(app.keys, [VK_ESCAPE]);
+}
+
+/// From where to where the text is selected.
+fn selected(edit: HWND) -> (usize, usize) {
+    let both = unsafe { SendMessageW(edit, EM_GETSEL, None, None) }.0 as usize;
+    (both & 0xFFFF, both >> 16)
+}
+
+#[test]
+fn the_tab_key_selects_the_text() {
+    let mut app = App::new();
+    let edits = app.edits();
+    app.fields.set_text(&1, "Ánh");
+    app.fields.set_text(&2, "Minh");
+    app.ui.focus_next(false);
+    app.run();
+    assert_eq!(selected(edits[0]), (0, 3));
+    app.ui.focus_next(false);
+    app.ui.focus_next(false);
+    app.run();
+    assert_eq!(focus(), edits[1]);
+    assert_eq!(selected(edits[1]), (0, 4));
+}
+
+#[test]
+fn a_click_or_another_window_leaves_the_selection_alone() {
+    let mut app = App::new();
+    let edits = app.edits();
+    app.fields.set_text(&1, "Ánh");
+    app.click(1);
+    assert_eq!(focus(), edits[0]);
+    assert_eq!(selected(edits[0]), (0, 0));
+    app.ui.focus_next(false);
+    app.ui.focus_next(true);
+    app.run();
+    unsafe { SendMessageW(edits[0], EM_SETSEL, Some(WPARAM(1)), Some(LPARAM(2))) };
+    // Windows does this when the user comes back from another window
+    unsafe { SetFocus(Some(app.hwnd)) }.unwrap();
+    app.run();
+    assert_eq!(focus(), edits[0]);
+    assert_eq!(selected(edits[0]), (1, 2));
 }
 
 #[test]
