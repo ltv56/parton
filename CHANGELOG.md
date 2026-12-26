@@ -29,5 +29,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   have an `Icon` from the font of Windows. A `Picture` shows an `Image`, which comes
   from a file or from pixels. `Ui::stale` tells which part of the window is out of date,
   so a frame draws only that. With `Theme::flowing`, parts that move leave a drop
-  behind, and the value of a slider comes out of its knob.
+  behind, and the value of a slider comes out of its knob. A `Host` runs all of it in a
+  window of the app: it takes the messages, and its `next_event` tells what the user did.
 - Four examples: an ordinary window, an overlay, an effect, and controls.
