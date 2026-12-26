@@ -57,6 +57,12 @@ fn knob(ui: &Ui<u32>, now: Instant) -> (u32, u32) {
     (knob.next().unwrap(), knob.next_back().unwrap())
 }
 
+/// Of the knob, also while it is held and larger.
+fn middle(ui: &Ui<u32>, now: Instant) -> f32 {
+    let (first, last) = knob(ui, now);
+    (first + last) as f32 / 2.0
+}
+
 fn around(value: u32) -> (u32, u32) {
     (11 + 2 * value, 32 + 2 * value)
 }
@@ -104,7 +110,7 @@ fn a_click_on_the_line_takes_the_knob_there() {
     assert!(ui.mouse_down((22.0 + 2.0 * 70.3, Y), now));
     assert_eq!(ui.new_value(), Some((1, 70.0)));
     // Only the app moves it.
-    assert_eq!(knob(&ui, now), around(10));
+    assert_eq!(middle(&ui, now), 41.5);
     assert_eq!(ui.new_value(), None);
     show(&mut ui, slider(70.0), now);
     let later = now + Duration::from_secs(5);
@@ -200,7 +206,7 @@ fn it_glides_unless_the_mouse_has_it() {
     assert_eq!(knob(&ui, now + Duration::from_secs(5)), around(80));
     ui.mouse_down((22.0, Y), now);
     show(&mut ui, slider(0.0), now);
-    assert_eq!(knob(&ui, now), around(0));
+    assert_eq!(middle(&ui, now), 21.5);
 }
 
 #[test]

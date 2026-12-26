@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use parton::{Frame, Surface};
+use parton::{Frame, Surface, animations_enabled};
 use parton_ui::{Button, Color, Group, Key, Theme, Ui};
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 
@@ -134,7 +134,11 @@ fn it_glides_there_and_asks_for_frames() {
     assert!(places.is_sorted_by(|a, b| a >= b), "{places:?}");
     let mut different = places.clone();
     different.dedup();
-    assert!(different.len() == 2 || different.len() > 10, "{places:?}");
+    if animations_enabled() {
+        assert!(different.len() > 10, "{places:?}");
+    } else {
+        assert_eq!(different, [last]);
+    }
 }
 
 #[test]
