@@ -578,6 +578,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let Place {
             mut area,
             mut inside,
+            ..
         } = shown.home;
         if let (Control::Rows(rows), Some(row)) = (&shown.control, row) {
             area = rows.row(area, row);
@@ -942,11 +943,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let list = self.shown[..control].iter().rposition(|shown| {
             shown.home.inside == Some(inside) && matches!(shown.control, Control::Rows(_))
         })?;
-        let middle = (home.area.top + home.area.bottom) / 2.0;
-        let row = self
-            .as_rows(list)?
-            .row_at(self.shown[list].home.area, middle)?;
-        Some((list, row))
+        Some((list, home.row?))
     }
 
     /// The list and the row there. Also when the mouse is on something in that row.
@@ -1066,12 +1063,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         &self.tracks
     }
 
-    /// The number and the place of each control, and what it scrolls with.
-    pub(crate) fn outline(
-        &self,
-    ) -> impl Iterator<Item = (usize, &Control<Id>, Area, Option<usize>)> {
+    /// The number and the place of each control, now and while nothing is scrolled.
+    pub(crate) fn outline(&self) -> impl Iterator<Item = (usize, &Control<Id>, Area, Place)> {
         let shown = self.shown.iter();
-        shown.map(|shown| (shown.number, &shown.control, shown.area, shown.home.inside))
+        shown.map(|shown| (shown.number, &shown.control, shown.area, shown.home))
     }
 
     pub(crate) fn scrolls(&self) -> &[Scroll<Id>] {

@@ -102,6 +102,10 @@ impl<Id> Scroll<Id> {
         self.up = up + self.now;
     }
 
+    pub(crate) fn home(&self) -> Place {
+        self.home
+    }
+
     pub(crate) fn row_number(&self, row: usize) -> Option<usize> {
         let first = self.rows.as_ref()?.there.start;
         self.row_numbers.get(row.checked_sub(first)?).copied()

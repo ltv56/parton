@@ -348,3 +348,23 @@ fn rows_end_next_to_the_bar() {
     assert_eq!((list.left, list.right), (30.0, button.right));
     assert_eq!(list.right, 270.0 - 12.0);
 }
+
+#[test]
+fn what_is_higher_than_its_row_still_belongs_to_it() {
+    let now = Instant::now();
+    let mut ui = Ui::new(Theme::light());
+    ui.set_size((300.0, 300.0), now);
+    let row = |at: usize| {
+        Group::column()
+            .with(Button::new(2 * at, "Nút"))
+            .with(Button::new(2 * at + 1, "Nút"))
+    };
+    let list = ui.list(LIST, 100, 40.0, row).chosen("Việc", Some(1));
+    ui.show(list, now);
+    let mut stops = Vec::new();
+    for _ in 0..4 {
+        ui.focus_next(false);
+        stops.extend(ui.press_focused(now));
+    }
+    assert_eq!(stops, [LIST, 2, 3, LIST]);
+}
