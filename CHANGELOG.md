@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- `Surface` draws opaque windows with Direct2D on the CPU, without a graphics driver.
+- `Surface` draws opaque windows with Direct2D on the CPU, without a graphics driver. With `draw_part` it draws only one part, which takes less time.
 - `LayeredSurface` draws windows with see-through parts, and fades them.
 - `Motion` moves a number to a target over time, for fades and slides. It can change its target halfway without a jerk, and swing or wobble like a `Spring`.
 - `animations_enabled` tells whether the user leaves animations on in Windows.
@@ -23,5 +23,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   is for a number. `Progress` tells how much is done. A `Field` is for text, in one line
   or several, or for a password: `Fields` puts an edit control of Windows into it, so
   input methods work. A button can have a tip. With `enabled(false)` controls are pale
-  and out of reach.
+  and out of reach. `Ui::stale` tells which part of the window is out of date, so a
+  frame draws only that.
 - Four examples: an ordinary window, an overlay, an effect, and controls.
