@@ -4,7 +4,7 @@ Parton is at an early stage and its scope is narrow on purpose: a part is added 
 
 ## Set up
 
-Windows, with Rust 1.85 or newer. CI runs these on every pull request, and the tests on 32-bit Windows too:
+Windows, with Rust 1.88 or newer, only `parton` itself builds with 1.85. CI runs these on every pull request, and the tests on 32-bit Windows too:
 
 ```sh
 cargo fmt --all --check

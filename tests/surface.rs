@@ -1,6 +1,5 @@
 //! Draws into a memory bitmap and reads the pixels back, so no window or GPU is needed.
 
-use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::null_mut;
 
@@ -12,76 +11,14 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_TEXT_ANTIALIAS_MODE_DEFAULT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DCRenderTarget,
 };
-use windows::Win32::Graphics::Gdi::{
-    BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GdiFlush, HBITMAP, HDC, SelectObject,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::core::{Error, IUnknown, Interface, Result, w};
 
+mod bitmap;
+use bitmap::Bitmap;
+
 const RED: u32 = 0xFF0000;
 const BLUE: u32 = 0x0000FF;
-
-struct Bitmap {
-    dc: HDC,
-    handle: HBITMAP,
-    bits: *const u32,
-    width: u32,
-    height: u32,
-}
-
-impl Bitmap {
-    fn new(width: u32, height: u32) -> Self {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                // negative: the first row is the top one
-                biHeight: -(height as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut c_void = null_mut();
-        unsafe {
-            let dc = CreateCompatibleDC(None);
-            let handle =
-                CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
-            SelectObject(dc, handle.into());
-            Self {
-                dc,
-                handle,
-                bits: bits.cast(),
-                width,
-                height,
-            }
-        }
-    }
-
-    fn draw<R>(&self, surface: &Surface, paint: impl FnMut(&Frame) -> Result<R>) -> Result<R> {
-        surface.draw(self.dc.0, self.width, self.height, paint)
-    }
-
-    /// The colour as 0xRRGGBB.
-    fn pixel(&self, x: u32, y: u32) -> u32 {
-        assert!(x < self.width && y < self.height);
-        unsafe {
-            let _ = GdiFlush();
-            self.bits.add((y * self.width + x) as usize).read() & 0xFFFFFF
-        }
-    }
-}
-
-impl Drop for Bitmap {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DeleteDC(self.dc);
-            let _ = DeleteObject(self.handle.into());
-        }
-    }
-}
 
 fn color(rgb: u32) -> D2D1_COLOR_F {
     let part = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
@@ -430,4 +367,48 @@ fn a_panic_while_painting_does_not_break_the_next_frame() {
         })
         .unwrap();
     assert_eq!(bitmap.pixel(4, 4), BLUE);
+}
+
+#[test]
+fn a_part_looks_like_the_same_part_of_a_whole_frame() {
+    for dpi in [96.0, 120.0, 144.0, 192.0] {
+        let surface = Surface::new(dpi).unwrap();
+        let (whole, parts) = (Bitmap::new(120, 90), Bitmap::new(120, 90));
+        let paint = |frame: &Frame| {
+            clear(frame, RED);
+            fill(frame, [10.3, 5.0, 40.7, 33.4], BLUE)
+        };
+        whole.draw(&surface, paint).unwrap();
+        let black = |frame: &Frame| fill(frame, [0.0, 0.0, 120.0, 90.0], 0);
+        parts.draw(&surface, black).unwrap();
+        let [left, top, right, bottom] = [7, 13, 51, 48];
+        surface
+            .draw_part(parts.dc.0, [left, top, right, bottom], |frame| {
+                assert_eq!(frame.part(), Some([left, top, right, bottom]));
+                paint(frame)
+            })
+            .unwrap();
+        for (at, (whole, part)) in whole.pixels().iter().zip(parts.pixels()).enumerate() {
+            let (x, y) = (at as i32 % 120, at as i32 / 120);
+            let is_in = (left..right).contains(&x) && (top..bottom).contains(&y);
+            assert_eq!(part, if is_in { *whole } else { 0 }, "{x} {y} at {dpi}");
+        }
+        // the next whole frame has no trace of it
+        parts
+            .draw(&surface, |frame| {
+                assert_eq!(frame.part(), None);
+                paint(frame)
+            })
+            .unwrap();
+        assert!(parts.pixels() == whole.pixels());
+    }
+}
+
+#[test]
+fn an_empty_part_is_refused() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(20, 20));
+    for part in [[5, 5, 5, 9], [5, 9, 9, 9], [9, 5, 5, 9]] {
+        let drawn = surface.draw_part(bitmap.dc.0, part, |_| Ok(()));
+        assert_eq!(drawn.unwrap_err().code(), E_INVALIDARG, "{part:?}");
+    }
 }

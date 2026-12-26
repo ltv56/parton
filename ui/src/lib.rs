@@ -1,0 +1,41 @@
+//! Controls for windows drawn with [`parton`].
+//!
+//! The app says which controls there are, and does something when one is used. [`Ui`] draws them.
+
+#![cfg_attr(not(test), warn(clippy::undocumented_unsafe_blocks))]
+
+mod accessibility;
+mod button;
+mod checkbox;
+mod field;
+mod fields;
+mod label;
+mod layout;
+mod list;
+mod picker;
+mod progress;
+mod scroll;
+mod shadow;
+mod slider;
+mod stale;
+mod switch;
+mod text;
+mod theme;
+mod tip;
+mod ui;
+
+pub use accessibility::{Accessibility, Answer, Events};
+pub use button::Button;
+pub use checkbox::Checkbox;
+pub use field::Field;
+pub use fields::{FieldChanges, FieldEvent, Fields};
+pub use label::Label;
+pub use layout::{Area, Group, Item};
+pub use list::List;
+pub use picker::Picker;
+pub use progress::Progress;
+pub use shadow::Shadow;
+pub use slider::Slider;
+pub use switch::Switch;
+pub use theme::{Color, Theme};
+pub use ui::{Key, Ui};

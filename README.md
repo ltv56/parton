@@ -1,10 +1,18 @@
 # Parton
 
-Lightweight Rust building blocks for native Windows apps: UI primitives, app-to-app contracts, and a test harness.
+Lightweight Rust building blocks for native Windows apps. Today it draws windows and effects, and it moves things.
 
 > **Not ready for use.** There is no release yet, and the API can change at any time.
 
 Parton is a toolkit, not a framework. Your app keeps its window, its message loop and its data, and calls only the parts it needs.
+
+## What is not there yet
+
+- Menus. So far the crate `parton-ui` has buttons, switches, checkboxes, pickers, sliders, progress lines, text fields, labels and long lists, in rows and columns, on cards, and in parts that scroll. The rest you draw yourself with Direct2D.
+- Accessibility for what you draw yourself. A screen reader finds nothing in a picture. It does find the controls of `parton-ui`.
+- Parts for apps that talk to each other, and tools to test an app from the outside. Both are planned.
+
+It is tested on Windows 11 and on the Windows Server of GitHub Actions. Nobody has tried it on Windows 10 yet.
 
 ## What works today
 
@@ -139,6 +147,8 @@ fn show(hwnd: *mut std::ffi::c_void, dpi: f32, glow: &[u8]) -> Result<EffectSurf
 
 `FrameTimer` tells when to draw the next frame while something moves. It is a handle to wait for next to your messages, so there is no thread, and nothing runs when all stands still.
 
+A test of your app can check a frame without a window on the screen. Inside the last part of `draw`, copy the picture that `GetTarget` gives and read the pixels. Call `Flush` first, or the copy has the effect but not your text. The test in [the effect example](examples/effect/src/main.rs) does this.
+
 [examples/effect](examples/effect) is a bar with drops that melt into it. Its shadow and its drops let the mouse through:
 
 ```sh
@@ -150,15 +160,14 @@ cargo run --release -p effect-example
 `Motion` moves a number to a target over time: an opacity, a position, a size. It has no timer and draws nothing. Ask it for the value of each frame, and stop the timer when it no longer moves.
 
 ```rust
-use parton::{LayeredSurface, Motion, animations_enabled};
+use parton::{LayeredSurface, Motion};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::core::Result;
 
 /// Starts to fade a bar in or out. It can come in the middle of another fade.
 fn fade(opacity: &mut Motion, target: f32) {
-    let duration = Duration::from_millis(if animations_enabled() { 250 } else { 0 });
-    opacity.spring_to(target, duration, Instant::now());
+    opacity.spring_to(target, Duration::from_millis(250), Instant::now());
 }
 
 /// Call this for the timer. Returns whether the timer is still needed.
@@ -188,6 +197,8 @@ fn drop_file(size: &mut Motion, push: &mut Motion, now: Instant) {
 ```
 
 `LOOSE.faster(1.4)` takes the same way in less time. `speed` tells how fast a number changes right now, to stretch or blur something on its way.
+
+When the user turned "Animation effects" off in the settings of Windows, all of these go to the target at once. `animations_enabled` tells it for what you move without a `Motion`.
 
 ### Text
 
@@ -224,9 +235,25 @@ It uses the language of the user to choose between Chinese and Japanese glyphs. 
 
 It panics instead of returning errors: on a negative width, so clamp the width of a shrinking window at 0, and when DirectWrite fails, for example on a Windows older than 10 version 1703. A panic in a window procedure ends the process.
 
+## Controls
+
+`parton-ui` is a crate of its own, so an app that only draws does not pay for it. You say which controls there are, in rows and columns, pass on what the mouse and the keyboard do, and get back the `id` of the one that was clicked. It keeps the small things: what is under the mouse, what has the focus, what is still moving. It also tells which part of the window has to be drawn again, so a moving switch does not cost a whole window.
+
+It follows the light, dark or contrast theme of Windows, or takes colours and sizes of your own. Screen readers find them through [AccessKit](https://github.com/AccessKit/accesskit). To try it, and to see how it fits into a message loop:
+
+```sh
+cargo run -p parton-ui --example controls
+```
+
+## Security
+
+Parton opens no network connection, reads and writes no files, and keeps no user data. It calls Windows directly, which needs `unsafe` code, and every such block says why it is safe. Give `EffectSurface` only effects from your own build, never a file from somebody else: a shader is a program, and a bad one can keep the CPU busy without end.
+
+Found a hole? [SECURITY.md](SECURITY.md) says how to report it in private.
+
 ## Development
 
-Windows only, with Rust 1.85 or newer. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks that CI runs and the rules for the code, [docs/testing.md](docs/testing.md) what to try by hand, and [CHANGELOG.md](CHANGELOG.md) what changed.
+Windows only, with Rust 1.85 or newer, and 1.88 for `parton-ui`. [CONTRIBUTING.md](CONTRIBUTING.md) has the checks that CI runs and the rules for the code, [docs/testing.md](docs/testing.md) what to try by hand, and [CHANGELOG.md](CHANGELOG.md) what changed.
 
 ## License
 
