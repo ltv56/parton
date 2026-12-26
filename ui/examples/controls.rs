@@ -407,7 +407,26 @@ fn place_fields() {
     }
 }
 
+/// What the user moved or chose since the last time.
+fn take_new(hwnd: HWND) {
+    if let Some((_, value)) = with_app(|app| app.ui.new_value()).flatten() {
+        with_app(|app| {
+            app.text_size = value;
+            app.changed = true;
+        });
+        follow_theme(hwnd);
+    }
+    if let Some((_, row)) = with_app(|app| app.ui.new_row()).flatten() {
+        with_app(|app| {
+            app.task = Some(row);
+            app.show();
+        });
+    }
+}
+
 fn clicked(hwnd: HWND, id: Id) {
+    // the click may be for a row that was chosen just before
+    take_new(hwnd);
     let change = |app: &mut App| {
         app.changed |= !matches!(id, Id::Settings | Id::Tasks | Id::States);
         match id {
@@ -600,19 +619,7 @@ fn run(hwnd: HWND) -> Result<()> {
     let mut frame = None;
     loop {
         // Here and not after every message: a mouse sends many of them while it moves the slider.
-        if let Some((_, value)) = with_app(|app| app.ui.new_value()).flatten() {
-            with_app(|app| {
-                app.text_size = value;
-                app.changed = true;
-            });
-            follow_theme(hwnd);
-        }
-        if let Some((_, row)) = with_app(|app| app.ui.new_row()).flatten() {
-            with_app(|app| {
-                app.task = Some(row);
-                app.show();
-            });
-        }
+        take_new(hwnd);
         place_fields();
         while let Some((id, event)) = with_app(|app| app.fields.event()).flatten() {
             with_app(|app| {

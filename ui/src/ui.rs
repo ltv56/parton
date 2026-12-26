@@ -645,7 +645,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     /// For `WM_LBUTTONUP`. Returns the control that was clicked: the mouse went down and came up on it. For a
-    /// slider it means that the user let go of it, wherever that was.
+    /// slider it means that the user let go of it, wherever that was. Ask for [`new_value`](Self::new_value) before you
+    /// save it: the mouse may have moved it just now.
     pub fn mouse_up(&mut self, at: (f32, f32), now: Instant) -> Option<Id> {
         self.mouse = Some(at);
         self.slide();
@@ -981,7 +982,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     /// For the Enter and the Space key. Returns the button that has the focus. One that is held with the
-    /// mouse is not clicked twice.
+    /// mouse is not clicked twice. For a [`List`] it means the chosen row. Ask for [`new_row`](Self::new_row) first: an
+    /// arrow key may have come just before.
     pub fn press_focused(&mut self, now: Instant) -> Option<Id> {
         self.mouse_last = false;
         self.hide_tip();
