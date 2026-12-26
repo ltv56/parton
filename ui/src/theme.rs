@@ -1,4 +1,5 @@
 use crate::Shadow;
+use crate::ui::PALE;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
@@ -77,6 +78,8 @@ pub struct Theme {
     pub on_tip: Color,
     /// The edge of buttons, cards and the like. See-through for none.
     pub border: Color,
+    /// For what can't be used now. None makes it pale instead.
+    pub off: Option<Color>,
     /// The line around the control that the keyboard is on.
     pub focus: Color,
     pub font: String,
@@ -233,6 +236,7 @@ impl Theme {
             on_pill: system_color(COLOR_HIGHLIGHTTEXT),
             pill_shadows: Vec::new(),
             border: system_color(COLOR_BTNTEXT),
+            off: Some(system_color(COLOR_GRAYTEXT)),
             focus: system_color(COLOR_WINDOWTEXT),
             ..Self::dark()
         }
@@ -245,6 +249,33 @@ impl Theme {
         } = self.window;
         // the eye sees green as the brightest
         0.3 * red + 0.6 * green + 0.1 * blue < 0.5
+    }
+
+    /// The colours of a control that can't be used now. None when it is only pale.
+    pub(crate) fn turned_off(&self) -> Option<Self> {
+        let off = self.off?;
+        Some(Self {
+            on_window: off,
+            quiet: off,
+            hint: off,
+            on_fill: off,
+            accent: off,
+            on_accent: self.window,
+            pill: off,
+            on_pill: self.window,
+            knob: off,
+            handle: off,
+            border: off,
+            main_shadows: Vec::new(),
+            knob_shadows: Vec::new(),
+            pill_shadows: Vec::new(),
+            ..self.clone()
+        })
+    }
+
+    /// What is written in a field that can't be used now.
+    pub(crate) fn off_ink(&self, ink: Color) -> Color {
+        self.off.unwrap_or(self.field.mix(ink, PALE))
     }
 
     /// Light text on a dark window.
@@ -290,6 +321,7 @@ impl Theme {
                 blur: 6.0,
             }],
             border: Color::NONE,
+            off: None,
             focus: Color::rgb(0xF4F3F7),
             font: font(),
             icon_font: icon_font(),

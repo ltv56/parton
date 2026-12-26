@@ -3,7 +3,9 @@
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Surface};
-use parton_ui::{Button, Checkbox, Color, Group, Item, Key, Picker, Shadow, Switch, Theme, Ui};
+use parton_ui::{
+    Button, Checkbox, Color, Group, Item, Key, Picker, Shadow, Slider, Switch, Theme, Ui,
+};
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 
 #[path = "../../tests/bitmap/mod.rs"]
@@ -186,4 +188,51 @@ fn they_throw_no_shadow() {
     });
     assert!(red[0] > 0, "{red:?}");
     assert_eq!(red[1], 0);
+}
+
+/// Windows has a colour for this in its contrast themes. Pale would be hard to read there.
+#[test]
+fn they_can_have_a_colour_of_their_own() {
+    let now = Instant::now();
+    let red = Color::rgb(0xFF0000);
+    let theme = Theme {
+        window: Color::rgb(0),
+        fill: Color::rgb(0),
+        track: Color::rgb(0),
+        field: Color::rgb(0),
+        on_window: red,
+        on_fill: red,
+        accent: red,
+        on_accent: red,
+        knob: red,
+        handle: red,
+        pill: red,
+        on_pill: red,
+        border: red,
+        main_shadows: vec![Shadow {
+            color: red,
+            down: 0.0,
+            blur: 8.0,
+        }],
+        off: Some(Color::rgb(0x00FF00)),
+        ..Theme::contrast()
+    };
+    let [on, off] = [true, false].map(|enabled| {
+        let mut ui = Ui::new(theme.clone());
+        ui.set_size((300.0, 320.0), now);
+        let all = one_of_each(enabled)
+            .into_iter()
+            .fold(Group::column(), Group::with);
+        let slider = Slider::new(6, "Cỡ", 0.5).enabled(enabled);
+        ui.show(all.with(slider), now);
+        let bitmap = picture(&ui, now);
+        let mut found = [0; 3];
+        for (x, y) in (0..320).flat_map(|y| (0..300).map(move |x| (x, y))) {
+            for (at, shift) in [16, 8, 0].into_iter().enumerate() {
+                found[at] = found[at].max(bitmap.pixel(x, y) >> shift & 0xFF);
+            }
+        }
+        found
+    });
+    assert_eq!((on, off), ([255, 0, 0], [0, 255, 0]));
 }
