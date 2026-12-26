@@ -368,3 +368,17 @@ fn what_is_higher_than_its_row_still_belongs_to_it() {
     }
     assert_eq!(stops, [LIST, 2, 3, LIST]);
 }
+
+#[test]
+fn a_row_that_went_away_is_not_chosen() {
+    let now = Instant::now();
+    let mut app = App::choosing(100, Some(3), now);
+    app.ui.focus_next(false);
+    app.ui.key(Key::End);
+    app.count = 99;
+    app.show(now);
+    assert_eq!(app.ui.new_row(), None);
+    app.ui.key(Key::End);
+    app.show(now);
+    assert_eq!(app.ui.new_row(), Some((LIST, 98)));
+}

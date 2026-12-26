@@ -467,7 +467,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         });
         self.focus = self.focus.take().filter(|id| self.has(id));
         self.focus = self.focus.take().or(list.filter(|id| self.has(id)));
-        self.wanted_row = self.wanted_row.take().filter(|(id, _)| self.has(id));
+        self.wanted_row = self.wanted_row.take().filter(|(id, row)| {
+            let list = self.rows(id);
+            list.is_some_and(|list| *row < list.rows.count)
+        });
         self.wanted = self.wanted.take().filter(|(id, _)| self.has(id));
         self.arrange(now);
         self.touch_changes(&before, &tracks, &frames);
