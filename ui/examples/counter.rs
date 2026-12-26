@@ -11,7 +11,7 @@ use parton_ui::{Button, Event, Group, Host, Label};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, IDC_ARROW, LoadCursorW, PostQuitMessage,
@@ -82,6 +82,7 @@ fn window() -> Result<HWND> {
             ..Default::default()
         };
         RegisterClassW(&class);
+        let scale = GetDpiForSystem() as f32 / 96.0;
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class.lpszClassName,
@@ -89,8 +90,8 @@ fn window() -> Result<HWND> {
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            420,
-            160,
+            (420.0 * scale) as i32,
+            (160.0 * scale) as i32,
             None,
             None,
             Some(instance),
