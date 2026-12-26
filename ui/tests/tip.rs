@@ -224,3 +224,22 @@ fn none_comes_while_the_mouse_holds_something() {
     ui.mouse_up((10.0, 114.0), now);
     assert_eq!(ui.tick(now), Some(HALF));
 }
+
+#[test]
+fn a_mouse_that_only_shows_up_does_not_count() {
+    let now = Instant::now();
+    let mut ui = shown(now);
+    ui.focus_next(false);
+    ui.tick(now);
+    ui.tick(now + HALF);
+    let later = now + Duration::from_secs(1);
+    let there = rows(&ui, later);
+    assert!(!there.is_empty());
+    // Another window went away, and the mouse was above this one all the time.
+    ui.mouse_moved(on(3), later);
+    ui.tick(later);
+    assert_eq!(rows(&ui, later), there);
+    ui.mouse_moved(Some((11.0, 210.0)), later);
+    ui.tick(later);
+    assert_eq!(rows(&ui, later), []);
+}
