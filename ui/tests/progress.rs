@@ -110,3 +110,62 @@ fn the_mouse_and_the_keyboard_go_past_it() {
     ui.focus_next(false);
     assert_eq!(ui.press_focused(now), Some(1));
 }
+
+/// The left and the right end of what is lit up.
+fn piece(ui: &Ui<u32>, now: Instant) -> Option<(usize, usize)> {
+    let bitmap = Bitmap::new(220, 100);
+    let surface = Surface::new(96.0).unwrap();
+    bitmap.draw(&surface, |frame| ui.draw(frame, now)).unwrap();
+    let lit = |x: &usize| bitmap.pixel(*x as _, 13) == DONE;
+    Some(((0..220).find(lit)?, (0..220).rfind(lit)?))
+}
+
+fn endless(now: Instant) -> Ui<u32> {
+    let mut ui = shown([0.0, 0.0], now);
+    let line = Progress::endless("Đang tìm");
+    ui.show(Group::column().padding(10.0).with(line), now);
+    ui
+}
+
+#[test]
+fn one_without_an_end_goes_round_and_sleeps_between_two_steps() {
+    let mut now = Instant::now();
+    let mut ui = endless(now);
+    let (mut places, mut steps) = (Vec::new(), 0);
+    let end = now + Duration::from_secs(4);
+    while now < end {
+        let wait = ui.tick(now);
+        if ui.needs_frame() {
+            places.extend(piece(&ui, now));
+            assert!(!ui.needs_frame(), "it wants a frame at once");
+            steps += 1;
+        }
+        let Some(wait) = wait else { break };
+        assert!(wait > Duration::from_millis(5), "{wait:?}");
+        now += wait;
+    }
+    assert!(places.iter().all(|place| place.0 >= 10 && place.1 < 210));
+    if !animations_enabled() {
+        assert_eq!((steps, places.len()), (1, 1));
+        return;
+    }
+    assert!(now >= end && (60..=250).contains(&steps), "{steps} steps");
+    let back = places.windows(2).filter(|two| two[1].1 < two[0].1).count();
+    assert!((1..=4).contains(&back), "{back} times round");
+    assert!(places.iter().any(|place| place.0 < 20));
+    assert!(places.iter().any(|place| place.1 > 200));
+}
+
+#[test]
+fn one_that_is_scrolled_away_costs_nothing() {
+    let now = Instant::now();
+    let mut ui = shown([0.0, 0.0], now);
+    let rows = (0..20).map(|_| Label::new("Một dòng"));
+    let rows = rows.fold(Group::column(), Group::with);
+    let all = rows.with(Progress::endless("Đang tìm")).scroll(5);
+    ui.show(all, now);
+    ui.tick(now);
+    piece(&ui, now);
+    assert_eq!(ui.tick(now + Duration::from_secs(1)), None);
+    assert!(!ui.needs_frame());
+}

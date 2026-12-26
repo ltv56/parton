@@ -297,7 +297,16 @@ impl App {
             .with(hills.name("Hills in the morning"))
             .with(words)
             .with(face);
-        Group::column().with(write).with(off).with(pictures)
+        let search = Group::column()
+            .card()
+            .gap(9.0)
+            .with(Label::new("Looking for other devices"))
+            .with(Progress::endless("Looking for other devices"));
+        Group::column()
+            .with(write)
+            .with(off)
+            .with(pictures)
+            .with(search)
     }
 
     fn follow_theme(&self) {

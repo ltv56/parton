@@ -105,6 +105,8 @@ pub struct Ui<Id> {
     /// The keyboard is in a field, which is a window of its own.
     typing: bool,
     stale: Stale,
+    /// How long the lines without an end have been going, and when that was.
+    going: (Duration, Option<Instant>),
     /// Goes up when there is something new to tell a screen reader.
     version: u64,
     /// The number for the next control that was not there before.
@@ -245,6 +247,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             active: true,
             typing: false,
             stale: Stale::all(),
+            going: (progress::still(), None),
             version: 0,
             next: 1,
         }
@@ -719,9 +722,42 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     /// Ask after your messages, before [`needs_frame`](Self::needs_frame). Something can be about to happen without
-    /// a message: something scrolls on, or a tip shows up when the mouse rests for a while. Then it returns how long to
-    /// wait at most, before you ask again. With None there is nothing to wait for.
+    /// a message: something scrolls on, a tip shows up when the mouse rests for a while, or a line goes on. Then it
+    /// returns how long to wait at most, before you ask again. With None there is nothing to wait for.
     pub fn tick(&mut self, now: Instant) -> Option<Duration> {
+        let tip = self.tick_tip(now);
+        let lines = self.tick_lines(now);
+        tip.into_iter().chain(lines).min()
+    }
+
+    /// Takes the lines without an end one step further.
+    fn tick_lines(&mut self, now: Instant) -> Option<Duration> {
+        let (right, bottom) = self.size;
+        let window = Area {
+            left: 0.0,
+            top: 0.0,
+            right,
+            bottom,
+        };
+        let endless = self.shown.iter().filter(|shown| shown.is_endless());
+        let seen = endless.map(|shown| shown.window.map_or(shown.area, |of| shown.area.both(of)));
+        let seen: Vec<_> = seen.filter(|area| area.touches(window)).collect();
+        if seen.is_empty() || !parton::animations_enabled() {
+            self.going.1 = None;
+            return None;
+        }
+        let gone = self.going.1.map(|last| now.saturating_duration_since(last));
+        if let Some(gone) = gone.filter(|gone| *gone < progress::STEP) {
+            return Some(progress::STEP - gone);
+        }
+        self.going = (self.going.0 + gone.unwrap_or_default(), Some(now));
+        for area in seen {
+            self.touch(area);
+        }
+        Some(progress::STEP)
+    }
+
+    fn tick_tip(&mut self, now: Instant) -> Option<Duration> {
         if std::mem::take(&mut self.reveal) {
             self.scroll_to_focus(now);
         }
@@ -1593,7 +1629,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 Control::Checkbox(_) => checkbox::draw(area, &shown.text, look, focused, &canvas),
                 Control::Choice(_) => picker::draw_choice(area, &shown.text, look, &canvas),
                 Control::Slider(_) => slider::draw(area, &shown.text, look, focused, &canvas),
-                Control::Progress(_) => progress::draw(area, look, &canvas),
+                Control::Progress(_) => {
+                    let endless = shown.is_endless().then_some(self.going.0);
+                    progress::draw(area, look, endless, &canvas)
+                }
                 Control::Field(field) => {
                     let active = (self.active || self.typing) && !field.kind.disabled;
                     let focused = active && self.focus_at() == Some(at);
@@ -1803,6 +1842,10 @@ impl<Id> Shown<Id> {
             }
             _ => around,
         }
+    }
+
+    fn is_endless(&self) -> bool {
+        matches!(&self.control, Control::Progress(progress) if progress.is_endless())
     }
 
     fn is_at(&self, mouse: (f32, f32)) -> bool {

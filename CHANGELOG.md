@@ -20,7 +20,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   can be on a card with a soft shadow. With `scroll` it takes the height that is left,
   and the rest scrolls, with the wheel, a bar and the keyboard. A `Switch` is on or off,
   and a `Checkbox` has a text. In a `Picker` one of a few choices is chosen. A `Slider`
-  is for a number. `Progress` tells how much is done. A `Field` is for text, in one line
+  is for a number. `Progress` tells how much is done, or only that something is going on.
+  A `Field` is for text, in one line
   or several, or for a password: `Fields` puts an edit control of Windows into it, so
   input methods work. A button can have a tip. With `enabled(false)` controls are pale,
   or have the grey of a contrast theme, and are out of reach. `Ui::list` is for many
