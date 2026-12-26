@@ -210,6 +210,11 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             }
             // Windows tells about it. It is only here to keep the places of the others.
             Control::Field(_) => Node::new(Role::TextInput),
+            Control::Rows(rows) => {
+                let mut node = Node::new(Role::ListBox);
+                node.set_label(rows.name.as_str());
+                node
+            }
             Control::Label(label) => {
                 let mut node = Node::new(Role::Label);
                 node.set_value(label.text.as_str());

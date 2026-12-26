@@ -2,7 +2,7 @@ use parton::Motion;
 use taffy::prelude::*;
 use taffy::{LayoutInput, LayoutOutput, Overflow, TaffyResult};
 
-use crate::list::Rows;
+use crate::list::{Choosing, Rows};
 use crate::picker::{self, Choice, Track};
 use crate::{Button, Checkbox, Field, Label, List, Picker, Progress, Slider, Switch};
 use crate::{scroll, slider};
@@ -38,6 +38,8 @@ pub(crate) enum Control<Id> {
     Progress(Progress),
     Field(Field<Id>),
     Label(Label),
+    /// Behind the rows of a list.
+    Rows(Choosing<Id>),
 }
 
 /// Items next to each other, or below each other.
@@ -239,14 +241,27 @@ impl<Id> Group<Id> {
     }
 }
 
-impl<Id> From<List<Id>> for Item<Id> {
+impl<Id: Clone> From<List<Id>> for Item<Id> {
     fn from(list: List<Id>) -> Self {
-        let List { id, rows, items } = list;
+        let List {
+            id,
+            choice,
+            rows,
+            items,
+        } = list;
         let height = rows.height;
         let space = |rows: usize| Item(What::Slot(rows as f32 * height, None));
         let (above, below) = (rows.there.start, rows.count - rows.there.end);
         let slot = |item| Item(What::Slot(height, Some(Box::new(item))));
+        let choosing = choice.map(|(name, chosen)| Choosing {
+            id: id.clone(),
+            name,
+            rows: rows.clone(),
+            chosen,
+        });
         let mut group = Group::column().gap(0.0).scroll(id);
+        let choosing = choosing.map(|rows| Item(What::Control(Control::Rows(rows))));
+        group.items.extend(choosing);
         group.items.push(space(above));
         group.items.extend(items.into_iter().map(slot));
         group.items.push(space(below));
@@ -447,6 +462,22 @@ fn node<Id: PartialEq>(
         What::Control(control) => {
             let style = match &control {
                 Control::Label(label) => room(label.fill),
+                // behind all the others, and next to the bar
+                Control::Rows(Choosing { rows, .. }) => Style {
+                    position: Position::Absolute,
+                    inset: Rect {
+                        left: length(0.0),
+                        right: length(scroll::BAR),
+                        top: length(0.0),
+                        bottom: auto(),
+                    },
+                    // Taffy takes the height of the window when it has to find out.
+                    size: Size {
+                        width: auto(),
+                        height: length(rows.count as f32 * rows.height),
+                    },
+                    ..Default::default()
+                },
                 // from side to side in a column, and what is left in a row
                 Control::Slider(_) | Control::Progress(_) | Control::Field(_) => Style {
                     min_size: Size {
