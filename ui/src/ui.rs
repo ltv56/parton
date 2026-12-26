@@ -429,10 +429,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.shown = shown.collect();
         self.tracks = content.tracks;
         let scrolls = content.scrolls.into_iter();
-        let scrolls = scrolls.map(|(id, rows)| {
-            self.next += 1;
-            Scroll::new(id, rows, &self.scrolls, self.next - 1)
-        });
+        let scrolls =
+            scrolls.map(|(id, rows)| Scroll::new(id, rows, &self.scrolls, &mut self.next));
         self.scrolls = scrolls.collect();
         for track in &mut self.tracks {
             // It is the one from before when it has the same first choice.
@@ -561,21 +559,22 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     fn scroll_to_focus(&mut self, now: Instant) {
         if let Some(at) = self.focus_at() {
-            self.scroll_to(at, now);
+            let row = self.as_rows(at).map(|rows| rows.chosen);
+            if row != Some(None) {
+                self.scroll_to(at, row.flatten(), now);
+            }
         }
     }
 
-    fn scroll_to(&mut self, control: usize, now: Instant) {
+    /// `row` is for a list.
+    fn scroll_to(&mut self, control: usize, row: Option<usize>, now: Instant) {
         let shown = &self.shown[control];
         let Place {
             mut area,
             mut inside,
         } = shown.home;
-        if let Control::Rows(rows) = &shown.control {
-            let Some(chosen) = rows.chosen else {
-                return;
-            };
-            area = rows.row(area, chosen);
+        if let (Control::Rows(rows), Some(row)) = (&shown.control, row) {
+            area = rows.row(area, row);
         }
         while let Some(at) = inside {
             area = self.scrolls[at].reveal(area, now);
@@ -997,9 +996,23 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn asked(&mut self, wparam: usize, lparam: isize, now: Instant) -> Option<Id> {
         // Any program can send the message, so there may be no such control.
         let (wparam, moved) = (wparam & !MOVE, wparam & MOVE != 0);
+        if let Some((list, row)) = self.row_with(wparam) {
+            match lparam {
+                SHOW => {
+                    self.scroll_to(list, Some(row), now);
+                    self.move_on(now);
+                }
+                CLICK | FOCUS => {
+                    self.set_focus(self.shown[list].id().cloned(), true);
+                    self.want_row(list, row);
+                }
+                _ => {}
+            }
+            return None;
+        }
         let at = self.shown.iter().position(|shown| shown.number == wparam)?;
         if lparam == SHOW && !moved {
-            self.scroll_to(at, now);
+            self.scroll_to(at, None, now);
             self.move_on(now);
             return None;
         }
@@ -1026,6 +1039,17 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
             _ => None,
         }
+    }
+
+    /// The list with a chosen row that has a row with this number, and which one.
+    fn row_with(&self, number: usize) -> Option<(usize, usize)> {
+        self.scrolls.iter().enumerate().find_map(|(at, scroll)| {
+            let row = scroll.row_numbers.iter().position(|row| *row == number)?;
+            let list = self.shown.iter().position(|shown| {
+                shown.home.inside == Some(at) && matches!(shown.control, Control::Rows(_))
+            })?;
+            Some((list, scroll.rows.as_ref()?.there.start + row))
+        })
     }
 
     pub(crate) fn version(&self) -> u64 {

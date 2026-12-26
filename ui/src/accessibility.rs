@@ -11,6 +11,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::layout::Control;
+use crate::list::Choosing;
+use crate::scroll::Scroll;
 use crate::{Area, Ui};
 
 const WINDOW: NodeId = NodeId(0);
@@ -157,6 +159,51 @@ fn bounds(area: Area) -> Rect {
     }
 }
 
+/// The list with its rows, when `inner` is what is in them. `nodes` has those.
+fn list_of<Id>(
+    list: &Choosing<Id>,
+    area: Area,
+    scroll: &Scroll<Id>,
+    inner: &[NodeId],
+    nodes: &[(NodeId, Node)],
+) -> (Node, Vec<(NodeId, Node)>) {
+    let mut node = Node::new(Role::ListBox);
+    node.set_label(list.name.as_str());
+    node.set_size_of_set(list.rows.count);
+    node.add_action(Action::Focus);
+    let mut rows = Vec::new();
+    for (row, number) in list.rows.there.clone().zip(&scroll.row_numbers) {
+        let id = NodeId(*number as u64);
+        let place = bounds(list.row(area, row));
+        let is_in = |found: &&(NodeId, Node)| {
+            let middle = found.1.bounds().map(|area| (area.y0 + area.y1) / 2.0);
+            inner.contains(&found.0)
+                && middle.is_some_and(|middle| place.y0 <= middle && middle < place.y1)
+        };
+        let parts: Vec<_> = nodes.iter().filter(is_in).collect();
+        // Its name is all that is written in it.
+        let texts = parts
+            .iter()
+            .filter_map(|(_, part)| part.label().or(part.value()));
+        let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
+        let mut option = Node::new(Role::ListBoxOption);
+        option.set_label(texts.join(", "));
+        option.set_children(parts.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        option.set_position_in_set(row);
+        option.set_selected(list.chosen == Some(row));
+        option.add_action(Action::Click);
+        option.add_action(Action::Focus);
+        option.add_action(Action::ScrollIntoView);
+        option.set_bounds(place);
+        if list.chosen == Some(row) {
+            node.set_active_descendant(id);
+        }
+        rows.push((id, option));
+    }
+    node.set_children(rows.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    (node, rows)
+}
+
 fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
     let mut window = Node::new(Role::Window);
     window.set_transform(Affine::scale(f64::from(dpi) / 96.0));
@@ -211,6 +258,7 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             // Windows tells about it. It is only here to keep the places of the others.
             Control::Field(_) => Node::new(Role::TextInput),
             Control::Rows(rows) => {
+                // `list_of` says the rest
                 let mut node = Node::new(Role::ListBox);
                 node.set_label(rows.name.as_str());
                 node
@@ -225,6 +273,7 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             node.add_action(Action::Focus);
             node.add_action(match control {
                 Control::Slider(_) => Action::SetValue,
+                Control::Rows(_) => Action::Focus,
                 _ => Action::Click,
             });
         } else if control.id().is_some() {
@@ -276,13 +325,36 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             .iter()
             .take_while(|child| is_in(child))
             .count();
-        let id = NodeId(scroll.number as u64);
-        let mut node = Node::new(Role::ScrollView);
+        let list = ui
+            .outline()
+            .find_map(|(number, control, area, inside)| match control {
+                Control::Rows(rows) if inside == Some(at) => {
+                    Some((NodeId(number as u64), rows, area))
+                }
+                _ => None,
+            });
+        let id = list.map_or(NodeId(scroll.number as u64), |(id, ..)| id);
+        let inner = children.splice(first..first + count, [(id, scroll.outer())]);
+        let inner: Vec<_> = inner
+            .map(|(id, _)| id)
+            .filter(|inner| *inner != id)
+            .collect();
+        let mut node = match list {
+            Some((_, rows, area)) => {
+                let (list, all) = list_of(rows, area, scroll, &inner, &nodes);
+                nodes.retain(|(found, _)| *found != id);
+                nodes.extend(all);
+                list
+            }
+            None => {
+                let mut node = Node::new(Role::ScrollView);
+                node.set_children(inner);
+                node
+            }
+        };
         // What is outside of it can't be seen.
         node.set_clips_children();
         node.set_bounds(bounds(scroll.window));
-        let inner = children.splice(first..first + count, [(id, scroll.outer())]);
-        node.set_children(inner.map(|(id, _)| id).collect::<Vec<_>>());
         nodes.push((id, node));
     }
     window.set_children(children.into_iter().map(|(id, _)| id).collect::<Vec<_>>());

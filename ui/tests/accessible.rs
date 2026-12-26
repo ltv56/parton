@@ -14,11 +14,12 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement6,
-    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationScrollItemPattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
-    ToggleState_Off, ToggleState_On, TreeScope_Children, TreeScope_Descendants,
-    UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_EditControlTypeId, UIA_InvokePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement4,
+    IUIAutomationElement6, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
+    IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
+    TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
+    UIA_EditControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
     UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
     UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_SliderControlTypeId,
     UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId,
@@ -43,12 +44,36 @@ const SLIDE: u32 = WM_APP + 4;
 const WRITE: u32 = WM_APP + 5;
 const HIDE: u32 = WM_APP + 6;
 const LIST: u32 = WM_APP + 7;
+const CHOOSE: u32 = WM_APP + 8;
 
 struct App {
     ui: Ui<&'static str>,
     accessibility: Accessibility,
     fields: Fields<&'static str>,
     clicked: Sender<&'static str>,
+    /// The chosen one.
+    task: Option<usize>,
+    /// It only goes forward, a second with each message.
+    now: Instant,
+}
+
+impl App {
+    /// A long list, of which two rows can be seen.
+    fn tasks(&mut self, chosen: Option<usize>) {
+        self.task = chosen;
+        let row = |at: usize| {
+            Group::row()
+                // every row needs an id of its own
+                .with(Checkbox::new(
+                    format!("{at}").leak() as &str,
+                    format!("Task {at}"),
+                    false,
+                ))
+                .with(Label::new("Today"))
+        };
+        let list = self.ui.list("tasks", 1000, 50.0, row);
+        self.ui.show(list.chosen("Tasks", chosen), self.now);
+    }
 }
 
 thread_local! {
@@ -74,7 +99,7 @@ unsafe extern "system" fn wnd_proc(
         }
         ASKED => {
             with_app(|app| {
-                if let Some(id) = app.ui.asked(wparam.0, lparam.0, Instant::now()) {
+                if let Some(id) = app.ui.asked(wparam.0, lparam.0, app.now) {
                     app.clicked.send(id).unwrap();
                 }
             });
@@ -86,7 +111,7 @@ unsafe extern "system" fn wnd_proc(
                     .with(Button::new("save", "Saved"))
                     .with(Switch::new("backup", "Backup", true))
                     .with(Checkbox::new("sound", "Sound", false));
-                app.ui.show(saved, Instant::now());
+                app.ui.show(saved, app.now);
             });
         }
         PICK => {
@@ -98,7 +123,7 @@ unsafe extern "system" fn wnd_proc(
                     .with(Button::new("save", "Save").tip("Ctrl+S"))
                     .with(picker)
                     .with(Button::new("cancel", "Cancel").enabled(false));
-                app.ui.show(row, Instant::now());
+                app.ui.show(row, app.now);
             });
         }
         SLIDE => {
@@ -115,7 +140,7 @@ unsafe extern "system" fn wnd_proc(
                 let column = Group::column()
                     .with(slider)
                     .with(Progress::new("Download", 0.25));
-                app.ui.show(column, Instant::now());
+                app.ui.show(column, app.now);
             });
         }
         WRITE => {
@@ -126,7 +151,7 @@ unsafe extern "system" fn wnd_proc(
                     .with(Button::new("save", "Save"))
                     .with(Field::new("name", "Your name"))
                     .with(Button::new("cancel", "Cancel"));
-                app.ui.show(row, Instant::now());
+                app.ui.show(row, app.now);
                 app.fields.set_text(&"name", "Ann");
             });
         }
@@ -134,7 +159,7 @@ unsafe extern "system" fn wnd_proc(
             let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
             with_app(|app| {
                 app.ui
-                    .show(Field::new("word", "Password").password(), Instant::now());
+                    .show(Field::new("word", "Password").password(), app.now);
                 app.fields.set_text(&"word", "secret");
             });
         }
@@ -145,9 +170,14 @@ unsafe extern "system" fn wnd_proc(
                     list.with(Button::new(name, name))
                 });
                 let row = Group::row().with(list.scroll("list"));
-                app.ui.set_size((300.0, 100.0), Instant::now());
-                app.ui
-                    .show(row.with(Button::new("save", "Save")), Instant::now());
+                app.ui.set_size((300.0, 100.0), app.now);
+                app.ui.show(row.with(Button::new("save", "Save")), app.now);
+            });
+        }
+        CHOOSE => {
+            with_app(|app| {
+                app.ui.set_size((300.0, 100.0), app.now);
+                app.tasks(Some(1));
             });
         }
         TAB => {
@@ -161,9 +191,17 @@ unsafe extern "system" fn wnd_proc(
         _ => {}
     }
     // long after all that glides stands still
-    let now = Instant::now();
-    for now in [now, now + Duration::from_secs(1)] {
-        with_app(|app| app.ui.tick(now));
+    for _ in 0..2 {
+        with_app(|app| {
+            if let Some((_, row)) = app.ui.new_row() {
+                app.tasks(Some(row));
+            }
+            app.ui.tick(app.now);
+            if app.ui.wants_rows() {
+                app.tasks(app.task);
+            }
+            app.now += Duration::from_secs(1);
+        });
     }
     if let Some(changes) = with_app(|app| app.fields.update(&mut app.ui)).flatten() {
         changes.apply();
@@ -221,6 +259,8 @@ impl Window {
                 accessibility: Accessibility::new(hwnd.0, ASKED),
                 fields: Fields::new(hwnd.0),
                 clicked: click,
+                task: None,
+                now: Instant::now(),
             }));
             tell.send(hwnd.0 as isize).unwrap();
             let mut message = MSG::default();
@@ -260,7 +300,8 @@ fn automation() -> IUIAutomation {
 }
 
 fn name(element: &IUIAutomationElement) -> String {
-    let name = unsafe { element.CurrentName() }.unwrap();
+    // it may have gone away just now
+    let name = unsafe { element.CurrentName() }.unwrap_or_default();
     String::from_utf16_lossy(&name)
 }
 
@@ -504,6 +545,89 @@ fn a_screen_reader_goes_through_what_scrolls() {
     unsafe { SendMessageW(window.hwnd(), LIST, None, None) };
     assert_eq!(names(&list).last().unwrap(), "h");
     assert!(window.clicked.try_recv().is_err());
+}
+
+#[test]
+fn a_screen_reader_goes_through_a_long_list() {
+    let (window, client) = (Window::new(), automation());
+    window.post(CHOOSE);
+    let list = || {
+        let mut all = controls(&client, &window).into_iter();
+        all.find(|(name, _)| name == "Tasks").map(|(_, list)| list)
+    };
+    assert!(soon(|| list().is_some()));
+    let list = list().unwrap();
+    let kind = unsafe { list.CurrentControlType() }.unwrap();
+    assert_eq!(kind, UIA_ListControlTypeId);
+    let rows = || inside(&client, &list);
+    let row = |name: &str| {
+        rows()
+            .into_iter()
+            .find(|(found, _)| found.starts_with(name))
+    };
+    let selection = |row: &IUIAutomationElement| -> IUIAutomationSelectionItemPattern {
+        unsafe { row.GetCurrentPatternAs(UIA_SelectionItemPatternId) }.unwrap()
+    };
+    let chosen = |name: &str| {
+        row(name).is_some_and(|(_, row)| {
+            unsafe { selection(&row).CurrentIsSelected() }.is_ok_and(|chosen| chosen.as_bool())
+        })
+    };
+    let (name, second) = row("Task 1,").unwrap();
+    assert_eq!(name, "Task 1, Today");
+    let kind = unsafe { second.CurrentControlType() }.unwrap();
+    assert_eq!(kind, UIA_ListItemControlTypeId);
+    let full: IUIAutomationElement4 = second.cast().unwrap();
+    let (place, count) = unsafe { (full.CurrentPositionInSet(), full.CurrentSizeOfSet()) };
+    assert_eq!((place.unwrap(), count.unwrap()), (2, 1000));
+    assert!(chosen("Task 1,") && !chosen("Task 0,"));
+    // what is in the row
+    let names: Vec<_> = inside(&client, &second)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names[0], "Task 1");
+
+    unsafe { selection(&row("Task 0,").unwrap().1).Select() }.unwrap();
+    assert!(soon(|| chosen("Task 0,") && !chosen("Task 1,")));
+
+    // on to rows that were not there at first
+    for next in 2..12 {
+        let name = format!("Task {next},");
+        // the list may still scroll, so keep the one that was found
+        let mut found = None;
+        let there = soon(|| {
+            found = row(&name);
+            found.is_some()
+        });
+        assert!(there, "{name}");
+        let (_, row) = found.unwrap();
+        let show = unsafe { row.GetCurrentPatternAs(UIA_ScrollItemPatternId) };
+        let show: IUIAutomationScrollItemPattern = show.unwrap();
+        unsafe { show.ScrollIntoView() }.unwrap();
+    }
+    assert!(soon(|| row("Task 0,").is_none()));
+    assert!(window.clicked.try_recv().is_err());
+}
+
+#[test]
+fn a_screen_reader_follows_the_chosen_row() {
+    let (window, client) = (Window::new(), automation());
+    window.post(CHOOSE);
+    window.post(TAB);
+    let focused = || {
+        let mut all = controls(&client, &window).into_iter();
+        let (_, list) = all.find(|(name, _)| name == "Tasks")?;
+        let all = inside(&client, &list).into_iter();
+        let mut all = all.filter(|(_, found)| {
+            unsafe { found.CurrentHasKeyboardFocus() }.is_ok_and(|focus| focus.as_bool())
+        });
+        all.next().map(|(name, _)| name)
+    };
+    // the row, not only the list
+    assert!(soon(
+        || focused().is_some_and(|name| name == "Task 1, Today")
+    ));
 }
 
 #[test]
