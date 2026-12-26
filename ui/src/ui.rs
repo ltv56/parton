@@ -458,8 +458,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     /// For `WM_MOUSEMOVE`, and with None for `WM_MOUSELEAVE`.
     pub fn mouse_moved(&mut self, to: Option<(f32, f32)>, now: Instant) {
-        // Windows also tells where it is when it did not move.
-        self.mouse_last |= to.is_some() && to != self.mouse;
+        // Windows also tells where it is when it did not move: when another window goes away, for one. So the first
+        // place does not count.
+        self.mouse_last |= self.mouse.is_some() && to.is_some() && to != self.mouse;
         self.mouse = to;
         self.slide();
         self.drag_bar(now);
