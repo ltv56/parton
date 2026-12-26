@@ -342,6 +342,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         for (old, new) in pairs().filter(|(old, new)| old.control != new.control) {
             if let (Control::Rows(before), Control::Rows(after)) = (&old.control, &new.control)
                 && before.rows == after.rows
+                // without one the focus is around all of it
+                && before.chosen.is_some() == after.chosen.is_some()
             {
                 for row in [before.chosen, after.chosen].into_iter().flatten() {
                     self.touch_row(new, row);
@@ -1342,7 +1344,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 Control::Label(label) => shown.draw_label(label, target, theme),
                 Control::Rows(rows) => {
                     let hot = self.hot.filter(|(list, _)| *list == shown.number);
-                    rows.draw(shown.area, hot.map(|(_, row)| row), focused, &canvas)
+                    let seen = shown
+                        .window
+                        .map_or(shown.area, |window| shown.area.both(window));
+                    let hot = hot.map(|(_, row)| row);
+                    rows.draw((shown.area, seen), hot, focused, &canvas)
                 }
             })?;
         }

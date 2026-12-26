@@ -395,3 +395,59 @@ fn a_button_in_a_row_has_its_tip() {
     ui.mouse_moved(Some((11.0, 60.0)), now);
     assert!(ui.tick(now).is_some());
 }
+
+#[test]
+fn the_focus_is_seen_when_no_row_is_chosen() {
+    let now = Instant::now();
+    let mut app = App::choosing(100, None, now);
+    let theme = Theme {
+        focus: Color::rgb(0x00FF00),
+        ..Theme::light()
+    };
+    app.ui.set_theme(theme, now);
+    app.ui.set_active(true);
+    let bitmap = Bitmap::new(300, 300);
+    let surface = Surface::new(96.0).unwrap();
+    let green = |app: &App| {
+        let draw = |frame: &Frame| {
+            let target: &ID2D1DCRenderTarget = frame.as_interface();
+            unsafe { target.Clear(Some(&Default::default())) };
+            app.ui.draw(frame, now)
+        };
+        bitmap.draw(&surface, draw).unwrap();
+        let green: Vec<_> = (0..300)
+            .filter(|y| bitmap.pixel(140, *y) == 0x00FF00)
+            .collect();
+        green
+    };
+    assert_eq!(green(&app), []);
+    app.ui.focus_next(false);
+    let line = green(&app);
+    let (first, last) = (line[0] as f32, *line.last().unwrap() as f32);
+    assert!(
+        first >= app.ui.area(&LIST).unwrap().top && last > 280.0,
+        "{line:?}"
+    );
+    // and all of it goes away with the first chosen row
+    app.chosen = Some(Some(0));
+    app.show(now);
+    let [_, top, _, bottom] = app.ui.stale(1.0).unwrap();
+    assert!(
+        top as f32 <= first && bottom as f32 >= last,
+        "{top} {bottom}"
+    );
+}
+
+#[test]
+fn tab_goes_past_an_empty_list() {
+    let now = Instant::now();
+    let mut ui = Ui::new(Theme::light());
+    ui.set_size((300.0, 300.0), now);
+    let list = ui.list(LIST, 0, 40.0, |at| Button::new(at, "Nút"));
+    let column = Group::column().with(Button::new(7, "Thêm"));
+    ui.show(column.with(list.chosen("Việc", None)), now);
+    for _ in 0..2 {
+        ui.focus_next(false);
+        assert_eq!(ui.press_focused(now), Some(7));
+    }
+}
