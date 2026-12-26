@@ -99,6 +99,8 @@ pub struct Host<Id> {
     theme: RefCell<Box<dyn Fn() -> Theme>>,
     parts: RefCell<Parts<Id>>,
     events: RefCell<VecDeque<Event<Id>>>,
+    /// The app knows that a list needs more rows. Without this, an app that shows nothing would never sleep.
+    asked_for_rows: Cell<bool>,
     /// Why the window could not be drawn. The window procedure has nobody to tell.
     failed: Cell<Option<Error>>,
 }
@@ -163,6 +165,7 @@ impl<Id: Clone + PartialEq> Host<Id> {
                 menus: Menus::new(hwnd),
             }),
             events: RefCell::default(),
+            asked_for_rows: Cell::new(false),
             failed: Cell::new(None),
         };
         host.fit();
@@ -178,6 +181,7 @@ impl<Id: Clone + PartialEq> Host<Id> {
 
     /// Says what is in the window now. The [`Ui`] is for [`Ui::list`].
     pub fn show<T: Into<Item<Id>>>(&self, content: impl FnOnce(&Ui<Id>) -> T) {
+        self.asked_for_rows.set(false);
         let content = content(&self.parts.borrow().ui);
         self.parts.borrow_mut().ui.show(content, Instant::now());
     }
@@ -351,7 +355,7 @@ impl<Id: Clone + PartialEq> Host<Id> {
                 ui.needs_frame() || menus.needs_frame(),
             )
         };
-        if wants_rows {
+        if wants_rows && !self.asked_for_rows.replace(true) {
             self.tell(Event::Show);
             return Ok(());
         }

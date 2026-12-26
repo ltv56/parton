@@ -195,6 +195,20 @@ fn a_list_that_scrolls_asks_for_the_rows_it_does_not_have() {
 }
 
 #[test]
+fn it_asks_once_and_does_not_spin_when_the_app_shows_nothing() {
+    let app = App::new();
+    let far = ((-120_i16 * 20) as u16 as usize) << 16;
+    app.post(WM_MOUSEWHEEL, far, 300 << 16 | 100);
+    unsafe { SetTimer(Some(app.hwnd), 1, 100, None) };
+    let mut asked = 0;
+    while app.host.next_event().unwrap().is_some() {
+        asked += 1;
+        assert!(asked < 100, "it never sleeps");
+    }
+    assert_eq!(asked, 1);
+}
+
+#[test]
 fn a_key_that_no_control_wants_comes_out_of_the_loop() {
     let mut app = App::new();
     app.key(VK_DELETE);
