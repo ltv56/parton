@@ -12,7 +12,7 @@ use parton_ui::{
     Button, Checkbox, Event, Field, Group, Host, Icon, Label, Menu, Picker, Slider, Switch, Theme,
     Ui,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONWARNING, MB_YESNO, MessageBoxW, PostQuitMessage, RegisterClassW, SW_SHOWDEFAULT,
     ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
-use windows::core::{Result, w};
+use windows::core::{Error, Result, w};
 
 const OFTEN: [&str; 4] = ["Every hour", "Every day", "Every week", "Never"];
 
@@ -131,10 +131,14 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// What is missing or makes no sense stays as it is in a new app.
-    fn load(file: &Path) -> Self {
+    /// What is missing or makes no sense stays as it is in a new app. A file that is there but can't be read is an
+    /// error, or the next change would write over it.
+    fn load(file: &Path) -> io::Result<Self> {
         let mut all = Self::default();
-        let text = fs::read_to_string(file).unwrap_or_default();
+        let text = match fs::read_to_string(file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            text => text?,
+        };
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key {
                 "name" => all.name = value.into(),
@@ -159,7 +163,7 @@ impl Settings {
                 _ => {}
             }
         }
-        all
+        Ok(all)
     }
 
     fn save(&self, file: &Path) -> io::Result<()> {
@@ -184,12 +188,17 @@ impl Settings {
 
 impl App {
     fn new(hwnd: HWND, file: Option<PathBuf>) -> Result<Self> {
+        let settings = file
+            .as_deref()
+            .map(Settings::load)
+            .transpose()
+            .map_err(|e| Error::new(E_FAIL, format!("could not read the file: {e}")))?;
         let host = Rc::new(Host::new(hwnd.0)?);
         HOST.set(Some(host.clone()));
         let app = Self {
             hwnd,
             host,
-            settings: file.as_deref().map(Settings::load).unwrap_or_default(),
+            settings: settings.unwrap_or_default(),
             file,
             page: Page::Backups,
         };
@@ -382,7 +391,16 @@ fn main() -> Result<()> {
     let mut app = App::new(hwnd, std::env::args_os().nth(1).map(PathBuf::from))?;
     let _ = unsafe { ShowWindow(hwnd, SW_SHOWDEFAULT) };
     let mut saved = app.settings.clone();
-    while let Some(event) = app.host.next_event()? {
+    loop {
+        let event = match app.host.next_event() {
+            Ok(Some(event)) => event,
+            Ok(None) => return Ok(()),
+            // the last change is worth more than one frame
+            Err(e) => {
+                eprintln!("could not draw: {e}");
+                continue;
+            }
+        };
         app.handle(event);
         app.host.show(|ui| app.content(ui));
         if app.settings != saved {
@@ -392,7 +410,6 @@ fn main() -> Result<()> {
             }
         }
     }
-    Ok(())
 }
 
 fn window() -> Result<HWND> {
