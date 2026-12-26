@@ -25,6 +25,7 @@ enum What<Id> {
     Group(Group<Id>),
 }
 
+#[derive(PartialEq)]
 pub(crate) enum Control<Id> {
     Button(Button<Id>),
     Switch(Switch<Id>),
@@ -81,7 +82,7 @@ pub(crate) struct Places {
 }
 
 /// Where something is while nothing is scrolled.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Place {
     pub(crate) area: Area,
     /// The one that it scrolls with.

@@ -249,6 +249,17 @@ fn only_what_changes_is_out_of_date() {
     rest(&app, later(5));
     app.ui.focus_next(false);
     is_near(&app, SAVE);
+    rest(&app, later(6));
+    app.show(later(7));
+    assert_eq!(app.ui.stale(1.0), None);
+    app.on = false;
+    app.show(later(7));
+    is_near(&app, SWITCH);
+    rest(&app, later(8));
+    // the button gets wider, so others may move
+    app.saved = 1_000_000;
+    app.show(later(9));
+    assert_eq!(app.ui.stale(1.0), Some([0, 0, 320, 260]));
 }
 
 #[test]

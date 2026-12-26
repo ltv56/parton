@@ -15,7 +15,7 @@ const GLOW: f32 = 4.0;
 ///
 /// This is only its frame and its place. The text is in [`Fields`](crate::Fields), and without that it stays
 /// empty.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Field<Id> {
     pub(crate) id: Id,
     pub(crate) kind: Kind,

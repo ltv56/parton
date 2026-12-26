@@ -19,7 +19,7 @@ const LINE: f32 = 6.0;
 ///
 /// It moves nothing by itself. [`Ui::new_value`](crate::Ui::new_value) tells the app where the user wants it, and
 /// the app says with [`Ui::show`](crate::Ui::show) where it is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Slider<Id> {
     pub(crate) id: Id,
     pub(crate) name: String,

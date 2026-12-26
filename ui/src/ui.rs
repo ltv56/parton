@@ -136,17 +136,33 @@ struct Old<Id> {
     /// None when the new one has it.
     text: Cell<Option<Text>>,
     look: Look,
+    area: Area,
+    window: Option<Area>,
+    /// With everything that was drawn around it.
+    around: Area,
 }
 
-impl<Id> From<Shown<Id>> for Old<Id> {
-    fn from(shown: Shown<Id>) -> Self {
+impl<Id> Old<Id> {
+    fn new(shown: Shown<Id>, theme: &Theme) -> Self {
         Self {
+            around: shown.around(theme),
             control: shown.control,
             number: shown.number,
             text: Cell::new(Some(shown.text)),
             look: shown.look,
+            area: shown.area,
+            window: shown.window,
         }
     }
+}
+
+/// Where the cards and the like are.
+#[derive(PartialEq)]
+struct Frames {
+    cards: Vec<Place>,
+    tracks: Vec<Area>,
+    /// What can be seen of each one, how far up it moves what is in it, and what the user takes hold of.
+    scrolls: Vec<(Area, f32, Option<Area>)>,
 }
 
 /// What every control needs to draw itself.
@@ -254,6 +270,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     /// Finds the place for everything, and draws it there.
     fn place(&mut self, now: Instant) {
+        self.arrange(now);
+        self.changed();
+        self.follow_mouse(now);
+    }
+
+    fn arrange(&mut self, now: Instant) {
         let Some(layout) = &mut self.layout else {
             return;
         };
@@ -281,8 +303,41 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             scroll.place(home, content);
         }
         self.settle(now);
-        self.changed();
-        self.follow_mouse(now);
+    }
+
+    /// Everything that has a place of its own and is no control.
+    fn frames(&self) -> Frames {
+        let scrolls = self.scrolls.iter();
+        Frames {
+            cards: self.cards.clone(),
+            tracks: self.tracks.iter().map(|track| track.area).collect(),
+            scrolls: scrolls
+                .map(|scroll| (scroll.window, scroll.up, scroll.thumb()))
+                .collect(),
+        }
+    }
+
+    /// After [`show`](Self::show): draws again what is not the same as `before`. When something moved, that is
+    /// everything.
+    fn touch_changes(&self, before: &[Old<Id>], tracks: &[Track], frames: &Frames) {
+        let pairs = || before.iter().zip(&self.shown);
+        let stayed = before.len() == self.shown.len()
+            && pairs().all(|(old, new)| {
+                (old.number, old.area, old.window) == (new.number, new.area, new.window)
+            })
+            && *frames == self.frames();
+        if !stayed {
+            return self.stale.add_all();
+        }
+        for (old, new) in pairs().filter(|(old, new)| old.control != new.control) {
+            self.touch(old.around);
+            self.touch(new.around(&self.theme));
+        }
+        for (old, new) in tracks.iter().zip(&self.tracks) {
+            if (&old.choices, old.chosen, old.enabled) != (&new.choices, new.chosen, new.enabled) {
+                self.touch(self.around_track(new));
+            }
+        }
     }
 
     /// Moves everything to where it is `now`, with what the user scrolled.
@@ -306,8 +361,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     ///
     /// A button with an `id` that was there before goes on with what it was doing.
     pub fn show(&mut self, content: impl Into<Item<Id>>, now: Instant) {
+        let frames = self.frames();
         let before = std::mem::take(&mut self.shown).into_iter();
-        let before: Vec<_> = before.map(Old::from).collect();
+        let before: Vec<_> = before.map(|shown| Old::new(shown, &self.theme)).collect();
         let tracks = std::mem::take(&mut self.tracks);
         let (layout, content) = Layout::new(content.into());
         let of_kind = |kind: fn(&Control<Id>) -> bool| {
@@ -394,7 +450,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         });
         self.focus = self.focus.take().filter(|id| self.has(id));
         self.wanted = self.wanted.take().filter(|(id, _)| self.has(id));
-        self.place(now);
+        self.arrange(now);
+        self.touch_changes(&before, &tracks, &frames);
+        self.version += 1;
+        self.follow_mouse(now);
     }
 
     /// For `WM_MOUSEMOVE`, and with None for `WM_MOUSELEAVE`.

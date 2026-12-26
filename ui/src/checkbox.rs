@@ -28,7 +28,7 @@ const TICK_WIDTH: f32 = 2.4;
 ///
 /// A click changes nothing by itself. The app hears of it, and says with [`Ui::show`](crate::Ui::show) what
 /// is ticked now.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Checkbox<Id> {
     pub(crate) id: Id,
     pub(crate) text: String,

@@ -15,7 +15,7 @@ const STRETCH: f32 = 6.0;
 ///
 /// A click changes nothing by itself. The app hears of it, and says with [`Ui::show`](crate::Ui::show) what
 /// is on now.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Switch<Id> {
     pub(crate) id: Id,
     pub(crate) name: String,
