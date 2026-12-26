@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
     PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOZORDER,
     SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETFOCUS,
     WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
@@ -606,6 +606,11 @@ unsafe extern "system" fn wnd_proc(
             let repeated = lparam.0 & 1 << 30 != 0;
             if !key(hwnd, VIRTUAL_KEY(wparam.0 as u16), repeated) {
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+        }
+        WM_CHAR => {
+            if let Some(letter) = char::from_u32(wparam.0 as u32) {
+                with_app(|app| app.ui.letter(letter, Instant::now()));
             }
         }
         WM_SETFOCUS | WM_KILLFOCUS => {

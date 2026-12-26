@@ -8,7 +8,7 @@ Parton is a toolkit, not a framework. Your app keeps its window, its message loo
 
 ## What is not there yet
 
-- Menus. So far the crate `parton-ui` has buttons, switches, checkboxes, pickers, sliders, progress lines, text fields, labels and long lists, in rows and columns, on cards, and in parts that scroll. The rest you draw yourself with Direct2D.
+- Pictures and icons. So far the crate `parton-ui` has buttons, switches, checkboxes, pickers, sliders, progress lines, text fields, labels, long lists and menus, in rows and columns, on cards, and in parts that scroll. The rest you draw yourself with Direct2D.
 - Accessibility for what you draw yourself. A screen reader finds nothing in a picture. It does find the controls of `parton-ui`.
 - Parts for apps that talk to each other, and tools to test an app from the outside. Both are planned.
 
