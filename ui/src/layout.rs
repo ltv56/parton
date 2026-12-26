@@ -2,8 +2,9 @@ use parton::Motion;
 use taffy::prelude::*;
 use taffy::{LayoutInput, LayoutOutput, Overflow, TaffyResult};
 
+use crate::list::{Choosing, Rows};
 use crate::picker::{self, Choice, Track};
-use crate::{Button, Checkbox, Field, Label, Picker, Progress, Slider, Switch};
+use crate::{Button, Checkbox, Field, Label, List, Picker, Progress, Slider, Switch};
 use crate::{scroll, slider};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
@@ -23,6 +24,8 @@ enum What<Id> {
     Control(Control<Id>),
     Picker(Picker<Id>),
     Group(Group<Id>),
+    /// As high as this, with something in its middle.
+    Slot(f32, Option<Box<Item<Id>>>),
 }
 
 #[derive(PartialEq)]
@@ -35,6 +38,8 @@ pub(crate) enum Control<Id> {
     Progress(Progress),
     Field(Field<Id>),
     Label(Label),
+    /// Behind the rows of a list.
+    Rows(Choosing<Id>),
 }
 
 /// Items next to each other, or below each other.
@@ -46,6 +51,8 @@ pub struct Group<Id> {
     card: bool,
     fill: bool,
     scroll: Option<Id>,
+    /// Of a list.
+    rows: Option<Rows>,
     items: Vec<Item<Id>>,
 }
 
@@ -58,6 +65,8 @@ pub(crate) struct Layout {
 /// What the app wants to know the place of.
 enum Kind {
     Control(usize),
+    /// The control behind the rows of a list.
+    Rows,
     Card,
     Track,
     Scroll,
@@ -68,7 +77,8 @@ pub(crate) struct Content<Id> {
     pub(crate) controls: Vec<Control<Id>>,
     pub(crate) tracks: Vec<Track>,
     /// One that is in another comes after it.
-    pub(crate) scrolls: Vec<Id>,
+    /// With the rows, when it is a list.
+    pub(crate) scrolls: Vec<(Id, Option<Rows>)>,
 }
 
 #[derive(Default)]
@@ -157,6 +167,7 @@ impl<Id> Group<Id> {
             card: false,
             fill: false,
             scroll: None,
+            rows: None,
             items: Vec::new(),
         }
     }
@@ -229,6 +240,35 @@ impl<Id> Group<Id> {
             },
             ..room(self.fill)
         }
+    }
+}
+
+impl<Id: Clone> From<List<Id>> for Item<Id> {
+    fn from(list: List<Id>) -> Self {
+        let List {
+            id,
+            choice,
+            rows,
+            items,
+        } = list;
+        let height = rows.height;
+        let space = |rows: usize| Item(What::Slot(rows as f32 * height, None));
+        let (above, below) = (rows.there.start, rows.count - rows.there.end);
+        let slot = |item| Item(What::Slot(height, Some(Box::new(item))));
+        let choosing = choice.map(|(name, chosen)| Choosing {
+            id: id.clone(),
+            name,
+            rows: rows.clone(),
+            chosen,
+        });
+        let mut group = Group::column().gap(0.0).scroll(id);
+        let choosing = choosing.map(|rows| Item(What::Control(Control::Rows(rows))));
+        group.items.extend(choosing);
+        group.items.push(space(above));
+        group.items.extend(items.into_iter().map(slot));
+        group.items.push(space(below));
+        group.rows = Some(rows);
+        group.into()
     }
 }
 
@@ -366,6 +406,16 @@ impl Layout {
         let place = Place { area, inside };
         match self.tree.get_node_context(node) {
             Some(Kind::Control(_)) => places.controls.push(place),
+            Some(Kind::Rows) => {
+                // next to the bar
+                let scroll = inside.map_or(area, |at| places.scrolls[at].0.area);
+                let area = Area {
+                    left: scroll.left,
+                    right: scroll.right - scroll::BAR,
+                    ..area
+                };
+                places.controls.push(Place { area, inside });
+            }
             Some(Kind::Card) => places.cards.push(place),
             Some(Kind::Track) => places.tracks.push(place),
             Some(Kind::Scroll) => {
@@ -388,8 +438,12 @@ fn leaf<Id>(
     control: Control<Id>,
     found: &mut Content<Id>,
 ) -> TaffyResult<NodeId> {
+    let kind = match control {
+        Control::Rows(_) => Kind::Rows,
+        _ => Kind::Control(found.controls.len()),
+    };
     found.controls.push(control);
-    tree.new_leaf_with_context(style, Kind::Control(found.controls.len() - 1))
+    tree.new_leaf_with_context(style, kind)
 }
 
 /// As wide as it needs, also in a column.
@@ -424,6 +478,19 @@ fn node<Id: PartialEq>(
         What::Control(control) => {
             let style = match &control {
                 Control::Label(label) => room(label.fill),
+                // Behind all the others. Taffy finds no good width for it, that is up to `collect`.
+                Control::Rows(Choosing { rows, .. }) => Style {
+                    position: Position::Absolute,
+                    inset: Rect {
+                        top: length(0.0),
+                        ..Rect::auto()
+                    },
+                    size: Size {
+                        width: auto(),
+                        height: length(rows.count as f32 * rows.height),
+                    },
+                    ..Default::default()
+                },
                 // from side to side in a column, and what is left in a row
                 Control::Slider(_) | Control::Progress(_) | Control::Field(_) => Style {
                     min_size: Size {
@@ -477,11 +544,26 @@ fn node<Id: PartialEq>(
             tree.set_node_context(made, Some(Kind::Track))
                 .map(|()| made)
         }
+        What::Slot(height, item) => {
+            let style = Style {
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::CENTER,
+                size: Size {
+                    width: auto(),
+                    height: length(height),
+                },
+                flex_shrink: 0.0,
+                ..Default::default()
+            };
+            let item = item.map(|item| node(tree, *item, true, found));
+            tree.new_with_children(style, item.as_slice())
+        }
         What::Group(group) => {
             let (mut style, sides) = (group.style(), group.sides());
             let before = found.scrolls.len();
             let scrolls = group.scroll.is_some();
-            found.scrolls.extend(group.scroll);
+            let rows = group.rows;
+            found.scrolls.extend(group.scroll.map(|id| (id, rows)));
             let column = group.direction == FlexDirection::Column;
             let items = group.items.into_iter();
             let items: Vec<_> = items.map(|item| node(tree, item, column, found)).collect();

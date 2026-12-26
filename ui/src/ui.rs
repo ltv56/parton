@@ -15,6 +15,7 @@ use windows_text::{FontWeight, LineSpacing, TextFormat, TextLayout, Trimming, Wo
 
 use crate::accessibility::{CLICK, FOCUS, MOVE, SHOW};
 use crate::layout::{Control, Layout, Place};
+use crate::list::{Choosing, Rows};
 use crate::picker::{self, Choice, Track};
 use crate::scroll::Scroll;
 use crate::shadow::{Shadows, reach, scale};
@@ -22,8 +23,8 @@ use crate::stale::Stale;
 use crate::text::{ONE_LINE, Text};
 use crate::tip::Tip;
 use crate::{
-    Area, Button, Checkbox, Field, Item, Label, Shadow, Slider, Switch, Theme, checkbox, field,
-    progress, slider, switch,
+    Area, Button, Checkbox, Field, Item, Label, List, Shadow, Slider, Switch, Theme, checkbox,
+    field, progress, slider, switch,
 };
 
 const SIDE: f32 = 15.0;
@@ -82,6 +83,10 @@ pub struct Ui<Id> {
     lit_bar: Option<usize>,
     /// Where the user wants a slider, until the app asks.
     wanted: Option<(Id, f64)>,
+    /// The row that the user wants in a list, until the app asks.
+    wanted_row: Option<(Id, usize)>,
+    /// The row under the mouse, and the number of its list.
+    hot: Option<(usize, usize)>,
     tip: Option<Tip>,
     /// The user did something with the mouse last, and not with the keyboard.
     mouse_last: bool,
@@ -135,6 +140,8 @@ struct Old<Id> {
     number: usize,
     /// None when the new one has it.
     text: Cell<Option<Text>>,
+    /// One of the new ones goes on with it.
+    taken: Cell<bool>,
     look: Look,
     area: Area,
     window: Option<Area>,
@@ -149,6 +156,7 @@ impl<Id> Old<Id> {
             control: shown.control,
             number: shown.number,
             text: Cell::new(Some(shown.text)),
+            taken: Cell::new(false),
             look: shown.look,
             area: shown.area,
             window: shown.window,
@@ -219,6 +227,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             bar: None,
             lit_bar: None,
             wanted: None,
+            wanted_row: None,
+            hot: None,
             tip: None,
             mouse_last: true,
             focus: None,
@@ -330,6 +340,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             return self.stale.add_all();
         }
         for (old, new) in pairs().filter(|(old, new)| old.control != new.control) {
+            if let (Control::Rows(before), Control::Rows(after)) = (&old.control, &new.control)
+                && before.rows == after.rows
+            {
+                for row in [before.chosen, after.chosen].into_iter().flatten() {
+                    self.touch_row(new, row);
+                }
+                continue;
+            }
             self.touch(old.around);
             self.touch(new.around(&self.theme));
         }
@@ -362,6 +380,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// A button with an `id` that was there before goes on with what it was doing.
     pub fn show(&mut self, content: impl Into<Item<Id>>, now: Instant) {
         let frames = self.frames();
+        // where the keyboard goes when it was on something in a row that is not there any more
+        let list = self.focus_at().and_then(|focus| self.row_of(focus));
+        let list = list.and_then(|(list, _)| self.shown[list].id().cloned());
         let before = std::mem::take(&mut self.shown).into_iter();
         let before: Vec<_> = before.map(|shown| Old::new(shown, &self.theme)).collect();
         let tracks = std::mem::take(&mut self.tracks);
@@ -377,7 +398,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 // They have no name, so the first one stays the first one.
                 Control::Label(_) => labels.next(),
                 Control::Progress(_) => lines.next(),
-                _ => before.iter().find(|old| old.control.id() == control.id()),
+                // Two should not have the same `id`. When they do, they still need two numbers.
+                _ => before
+                    .iter()
+                    .find(|old| old.control.id() == control.id() && !old.taken.replace(true)),
             };
             let on = control.part();
             let (number, mut look) =
@@ -411,10 +435,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.shown = shown.collect();
         self.tracks = content.tracks;
         let scrolls = content.scrolls.into_iter();
-        let scrolls = scrolls.map(|id| {
-            self.next += 1;
-            Scroll::new(id, &self.scrolls, self.next - 1)
-        });
+        let scrolls =
+            scrolls.map(|(id, rows)| Scroll::new(id, rows, &self.scrolls, &mut self.next));
         self.scrolls = scrolls.collect();
         for track in &mut self.tracks {
             // It is the one from before when it has the same first choice.
@@ -444,11 +466,52 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             held.is_some_and(|held| held.control.is_enabled())
         });
         self.focus = self.focus.take().filter(|id| self.has(id));
+        self.focus = self.focus.take().or(list.filter(|id| self.has(id)));
+        self.wanted_row = self.wanted_row.take().filter(|(id, _)| self.has(id));
         self.wanted = self.wanted.take().filter(|(id, _)| self.has(id));
         self.arrange(now);
         self.touch_changes(&before, &tracks, &frames);
         self.version += 1;
         self.follow_mouse(now);
+    }
+
+    /// Many rows of the same height, for [`show`](Self::show). It calls `row` only for those that can be seen now and a
+    /// few more, so a list of a hundred thousand takes no longer than one of twenty. `id` is how Parton knows how
+    /// far it was, as for [`Group::scroll`](crate::Group::scroll).
+    ///
+    /// When the user scrolls on, [`wants_rows`](Self::wants_rows) tells you to show again.
+    pub fn list<R: Into<Item<Id>>>(
+        &self,
+        id: Id,
+        count: usize,
+        height: f32,
+        row: impl FnMut(usize) -> R,
+    ) -> List<Id> {
+        let old = self.scrolls.iter().find(|scroll| scroll.id == id);
+        let seen = match old {
+            Some(scroll) => scroll.rows_seen(count, height),
+            // The first time it can't be higher than the window.
+            None => Rows::seen(count, height, 0.0, self.size.1),
+        };
+        let there = Rows::with_more(count, seen);
+        let items = there.clone().map(row).map(Into::into).collect();
+        let rows = Rows {
+            count,
+            height,
+            there,
+        };
+        List {
+            id,
+            choice: None,
+            rows,
+            items,
+        }
+    }
+
+    /// Whether a [`List`] has rows to show that it did not have at the last [`show`](Self::show). Ask after
+    /// [`tick`](Self::tick), and then show again.
+    pub fn wants_rows(&self) -> bool {
+        self.scrolls.iter().any(Scroll::wants_rows)
     }
 
     /// For `WM_MOUSEMOVE`, and with None for `WM_MOUSELEAVE`.
@@ -502,15 +565,23 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     fn scroll_to_focus(&mut self, now: Instant) {
         if let Some(at) = self.focus_at() {
-            self.scroll_to(at, now);
+            let row = self.as_rows(at).map(|rows| rows.chosen);
+            if row != Some(None) {
+                self.scroll_to(at, row.flatten(), now);
+            }
         }
     }
 
-    fn scroll_to(&mut self, control: usize, now: Instant) {
+    /// `row` is for a list.
+    fn scroll_to(&mut self, control: usize, row: Option<usize>, now: Instant) {
+        let shown = &self.shown[control];
         let Place {
             mut area,
             mut inside,
-        } = self.shown[control].home;
+        } = shown.home;
+        if let (Control::Rows(rows), Some(row)) = (&shown.control, row) {
+            area = rows.row(area, row);
+        }
         while let Some(at) = inside {
             area = self.scrolls[at].reveal(area, now);
             inside = self.scrolls[at].outer();
@@ -552,6 +623,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         if self.held.is_some() {
             self.set_focus(self.held.clone(), false);
         }
+        if let Some((list, row)) = self.row_under_mouse()
+            && self.held.as_ref() == self.shown[list].id()
+        {
+            self.want_row(list, row);
+        }
         if let Some((slider, area)) = self.held_slider() {
             self.grip = slider.grip(at.0, area);
             self.slide();
@@ -570,6 +646,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let clicked = self.over().filter(|over| self.held.as_ref() == Some(*over));
         // A click into a field only puts the keyboard there.
         let clicked = clicked.filter(|id| !self.fields().any(|(field, ..)| field.id == **id));
+        // The user chose the row when the mouse went down.
+        let clicked = clicked.filter(|id| self.rows(id).is_none());
         let clicked = clicked.cloned();
         self.held = None;
         self.follow_mouse(now);
@@ -650,6 +728,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.wanted.take()
     }
 
+    /// The row that the user chose in a [`List`] with [`chosen`](List::chosen), and the `id` of that list. Ask when
+    /// you ask for [`new_value`](Self::new_value), and call [`show`](Self::show) with it.
+    pub fn new_row(&mut self) -> Option<(Id, usize)> {
+        self.wanted_row.take()
+    }
+
     /// For `WM_SETFOCUS`, and with false for `WM_KILLFOCUS`. The line around the control that has the keyboard
     /// is only there while keys go to this window.
     pub fn set_active(&mut self, active: bool) {
@@ -670,7 +754,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         };
         let stops = (0..self.shown.len())
             .filter(|at| self.shown[*at].control.is_enabled())
-            .filter(is_stop);
+            .filter(is_stop)
+            // of all rows in a list, only the chosen one
+            .filter(|at| {
+                self.row_of(*at).is_none_or(|(list, row)| {
+                    self.as_rows(list).and_then(|rows| rows.chosen) == Some(row)
+                })
+            });
         let here = self.focus_at().map(|focus| match self.track_of(focus) {
             Some(track) => track.choices.clone(),
             None => focus..focus + 1,
@@ -718,7 +808,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             return None;
         }
         let Some(track) = self.track_of(at) else {
-            self.scroll_with(key, shown.home.inside);
+            let inside = shown.home.inside;
+            if !self.go_to_row(at, key) {
+                self.scroll_with(key, inside);
+            }
             return None;
         };
         let choices = track.choices.clone();
@@ -741,6 +834,40 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let next = self.shown[next].id().cloned();
         self.set_focus(next.clone(), true);
         next
+    }
+
+    /// From a list, or from something in one of its rows. Returns whether the key is for the list.
+    fn go_to_row(&mut self, focus: usize, key: Key) -> bool {
+        let (list, row) = match self.row_of(focus) {
+            Some((list, row)) => (list, Some(row)),
+            None => (focus, None),
+        };
+        let shown = &self.shown[list];
+        let Some(rows) = self.as_rows(list) else {
+            return false;
+        };
+        // Keys can come faster than the app asks.
+        let wanted = self.wanted_row.as_ref().filter(|(id, _)| *id == rows.id);
+        let from = row.or(wanted.map(|(_, row)| *row)).or(rows.chosen);
+        let room = shown
+            .window
+            .map_or(0.0, |window| window.bottom - window.top);
+        let Some(to) = rows.after(from, key, room) else {
+            return false;
+        };
+        let id = rows.id.clone();
+        self.set_focus(Some(id), true);
+        self.want_row(list, to);
+        true
+    }
+
+    fn want_row(&mut self, list: usize, row: usize) {
+        let Some(rows) = self.as_rows(list) else {
+            return;
+        };
+        self.wanted_row = (rows.chosen != Some(row)).then(|| (rows.id.clone(), row));
+        // Only a part of it may be seen.
+        self.reveal = true;
     }
 
     /// With a key that the control has no use for. When it is not `inside` of one, the first one gets the key.
@@ -793,6 +920,55 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             .position(|shown| shown.id() == Some(focus))
     }
 
+    fn as_rows(&self, control: usize) -> Option<&Choosing<Id>> {
+        match &self.shown[control].control {
+            Control::Rows(rows) => Some(rows),
+            _ => None,
+        }
+    }
+
+    fn rows(&self, id: &Id) -> Option<&Choosing<Id>> {
+        match &self.find(id)?.control {
+            Control::Rows(rows) => Some(rows),
+            _ => None,
+        }
+    }
+
+    /// The list that this control is in, and in which row. Only for a list with a chosen row.
+    fn row_of(&self, control: usize) -> Option<(usize, usize)> {
+        let home = self.shown[control].home;
+        let inside = home.inside?;
+        // It comes before all that is in it.
+        let list = self.shown[..control].iter().rposition(|shown| {
+            shown.home.inside == Some(inside) && matches!(shown.control, Control::Rows(_))
+        })?;
+        let middle = (home.area.top + home.area.bottom) / 2.0;
+        let row = self
+            .as_rows(list)?
+            .row_at(self.shown[list].home.area, middle)?;
+        Some((list, row))
+    }
+
+    /// The list and the row there. Also when the mouse is on something in that row.
+    fn row_under_mouse(&self) -> Option<(usize, usize)> {
+        if self.bar.is_some() || self.bar_under_mouse().is_some() {
+            return None;
+        }
+        let mouse = self.mouse?;
+        let is_there =
+            |shown: &Shown<Id>| matches!(shown.control, Control::Rows(_)) && shown.is_at(mouse);
+        let list = self.shown.iter().rposition(is_there)?;
+        let row = self.as_rows(list)?.row_at(self.shown[list].area, mouse.1)?;
+        Some((list, row))
+    }
+
+    fn touch_row(&self, list: &Shown<Id>, row: usize) {
+        if let Control::Rows(rows) = &list.control {
+            let area = rows.row(list.area, row).grown(1.0);
+            self.touch(list.window.map_or(area, |window| area.both(window)));
+        }
+    }
+
     /// The picker that has this control as one of its choices.
     fn track_of(&self, control: usize) -> Option<&Track> {
         let mut tracks = self.tracks.iter();
@@ -811,7 +987,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             return None;
         }
         self.set_focus(Some(id.clone()), true);
-        if let Some(shown) = self.shown.iter_mut().find(|shown| shown.id() == Some(&id)) {
+        if let Some(shown) = self.shown.iter_mut().find(|shown| shown.id() == Some(&id))
+            && !matches!(shown.control, Control::Rows(_))
+        {
             shown.look.press.kick(TAP, PRESS, now);
         }
         self.touch_focus();
@@ -824,9 +1002,23 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn asked(&mut self, wparam: usize, lparam: isize, now: Instant) -> Option<Id> {
         // Any program can send the message, so there may be no such control.
         let (wparam, moved) = (wparam & !MOVE, wparam & MOVE != 0);
+        if let Some((list, row)) = self.row_with(wparam) {
+            match lparam {
+                SHOW => {
+                    self.scroll_to(list, Some(row), now);
+                    self.move_on(now);
+                }
+                CLICK | FOCUS => {
+                    self.set_focus(self.shown[list].id().cloned(), true);
+                    self.want_row(list, row);
+                }
+                _ => {}
+            }
+            return None;
+        }
         let at = self.shown.iter().position(|shown| shown.number == wparam)?;
         if lparam == SHOW && !moved {
-            self.scroll_to(at, now);
+            self.scroll_to(at, None, now);
             self.move_on(now);
             return None;
         }
@@ -853,6 +1045,17 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
             _ => None,
         }
+    }
+
+    /// The list with a chosen row that has a row with this number, and which one.
+    fn row_with(&self, number: usize) -> Option<(usize, usize)> {
+        self.scrolls.iter().enumerate().find_map(|(at, scroll)| {
+            let row = scroll.row_numbers.iter().position(|row| *row == number)?;
+            let list = self.shown.iter().position(|shown| {
+                shown.home.inside == Some(at) && matches!(shown.control, Control::Rows(_))
+            })?;
+            Some((list, scroll.rows.as_ref()?.there.start + row))
+        })
     }
 
     pub(crate) fn version(&self) -> u64 {
@@ -1007,9 +1210,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             return None;
         }
         let mouse = self.mouse?;
+        // what is in a row comes after the list
         let mut over = self
             .shown
             .iter()
+            .rev()
             .filter(|shown| shown.is_at(mouse) && shown.control.is_enabled());
         over.find_map(Shown::id)
     }
@@ -1028,11 +1233,25 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
             self.lit_bar = bar;
         }
+        let hot = self.row_under_mouse();
+        // While something else is held, the rows do not light up.
+        let hot = hot.filter(|(list, _)| {
+            self.held.is_none() || self.held.as_ref() == self.shown[*list].id()
+        });
+        let hot = hot.map(|(list, row)| (self.shown[list].number, row));
+        if self.hot != hot {
+            for (list, row) in [self.hot, hot].into_iter().flatten() {
+                if let Some(list) = self.shown.iter().find(|shown| shown.number == list) {
+                    self.touch_row(list, row);
+                }
+            }
+            self.hot = hot;
+        }
         let over = self.over().cloned();
         for shown in &mut self.shown {
             let id = shown.id();
-            // a field looks the same under the mouse
-            if id.is_none() || matches!(shown.control, Control::Field(_)) {
+            // a field looks the same under the mouse, and a list lights up one row
+            if id.is_none() || matches!(shown.control, Control::Field(_) | Control::Rows(_)) {
                 continue;
             }
             let held = self.held.as_ref() == id;
@@ -1122,6 +1341,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     field::draw(area, focused, &canvas)
                 }
                 Control::Label(label) => shown.draw_label(label, target, theme),
+                Control::Rows(rows) => {
+                    let hot = self.hot.filter(|(list, _)| *list == shown.number);
+                    rows.draw(shown.area, hot.map(|(_, row)| row), focused, &canvas)
+                }
             })?;
         }
         for (at, scroll) in self.scrolls.iter().enumerate() {
@@ -1227,6 +1450,7 @@ impl<Id> Control<Id> {
             Control::Choice(choice) => Some(&choice.id),
             Control::Slider(slider) => Some(&slider.id),
             Control::Field(field) => Some(&field.id),
+            Control::Rows(rows) => Some(&rows.id),
             Control::Label(_) | Control::Progress(_) => None,
         }
     }
@@ -1240,6 +1464,7 @@ impl<Id> Control<Id> {
             Control::Choice(choice) => choice.enabled,
             Control::Slider(slider) => slider.enabled,
             Control::Field(field) => !field.kind.disabled,
+            Control::Rows(rows) => rows.rows.count > 0,
             Control::Label(_) | Control::Progress(_) => false,
         }
     }
@@ -1267,7 +1492,7 @@ impl<Id> Control<Id> {
             Control::Choice(Choice { chosen, .. }) => *chosen,
             Control::Slider(slider) => return slider.part(),
             Control::Progress(progress) => return progress.part(),
-            Control::Button(_) | Control::Field(_) | Control::Label(_) => false,
+            Control::Button(_) | Control::Field(_) | Control::Label(_) | Control::Rows(_) => false,
         })
     }
 }
@@ -1327,6 +1552,8 @@ impl<Id> Shown<Id> {
             Control::Switch(_) => switch::SIZE,
             Control::Slider(_) => (slider::SMALLEST, slider::HEIGHT),
             Control::Progress(_) => (slider::SMALLEST, progress::HEIGHT),
+            // the list says how large it is
+            Control::Rows(_) => (0.0, 0.0),
             Control::Field(field) => {
                 let more = f32::from(field.kind.lines - 1);
                 let line = self.text.measure(room, true).1;
@@ -1443,7 +1670,9 @@ fn writing<'a, Id>(control: &'a Control<Id>, theme: &Theme) -> Writing<'a> {
         Control::Button(button) => ordinary(&button.text, if button.main { 600 } else { 500 }),
         Control::Choice(choice) => ordinary(&choice.text, 500),
         Control::Slider(slider) => ordinary(&slider.text, 600),
-        Control::Switch(_) | Control::Progress(_) | Control::Field(_) => ordinary("", 400),
+        Control::Switch(_) | Control::Progress(_) | Control::Field(_) | Control::Rows(_) => {
+            ordinary("", 400)
+        }
         Control::Checkbox(checkbox) => Writing {
             one_line: false,
             spacing: lines,

@@ -64,6 +64,11 @@ pub struct Theme {
     pub pill: Color,
     pub on_pill: Color,
     pub pill_shadows: Vec<Shadow>,
+    /// Behind the row of a list that is chosen, and behind the one under the mouse.
+    pub row_chosen: Color,
+    pub row_hover: Color,
+    /// The edge of the chosen row. See-through for none.
+    pub row_edge: Color,
     /// A tip, and what is written on it.
     pub tip: Color,
     pub on_tip: Color,
@@ -169,6 +174,8 @@ impl Theme {
             hint: Color::rgb(0x5F5E68),
             track: Color::rgb(0xD3D2DA),
             handle: Color::rgb(0xFFFFFF),
+            row_chosen: Color::rgb(0x2F62F0).with_alpha(0.15),
+            row_hover: Color::rgb(0xD7D6DE),
             tip: Color::rgb(0x2B2B31),
             on_tip: Color::rgb(0xF4F3F7),
             pill: Color::rgb(0xFFFFFF),
@@ -206,6 +213,10 @@ impl Theme {
             track: system_color(COLOR_BTNFACE),
             knob: system_color(COLOR_BTNTEXT),
             handle: system_color(COLOR_HIGHLIGHT),
+            // What is in a row keeps its colours, so the ones behind it have to stay too.
+            row_chosen: Color::NONE,
+            row_hover: Color::NONE,
+            row_edge: system_color(COLOR_HIGHLIGHT),
             tip: system_color(COLOR_WINDOW),
             on_tip: system_color(COLOR_WINDOWTEXT),
             knob_shadows: Vec::new(),
@@ -249,6 +260,9 @@ impl Theme {
             hint: Color::rgb(0xA3A2AC),
             track: Color::rgb(0x46464F),
             handle: Color::rgb(0x5A85F8),
+            row_chosen: Color::rgb(0x5A85F8).with_alpha(0.15),
+            row_hover: Color::rgb(0x3A3A41),
+            row_edge: Color::NONE,
             tip: Color::rgb(0x3A3A42),
             on_tip: Color::rgb(0xF4F3F7),
             knob: Color::rgb(0xFFFFFF),
