@@ -65,6 +65,8 @@ pub(crate) struct Layout {
 /// What the app wants to know the place of.
 enum Kind {
     Control(usize),
+    /// The control behind the rows of a list.
+    Rows,
     Card,
     Track,
     Scroll,
@@ -404,6 +406,16 @@ impl Layout {
         let place = Place { area, inside };
         match self.tree.get_node_context(node) {
             Some(Kind::Control(_)) => places.controls.push(place),
+            Some(Kind::Rows) => {
+                // next to the bar
+                let scroll = inside.map_or(area, |at| places.scrolls[at].0.area);
+                let area = Area {
+                    left: scroll.left,
+                    right: scroll.right - scroll::BAR,
+                    ..area
+                };
+                places.controls.push(Place { area, inside });
+            }
             Some(Kind::Card) => places.cards.push(place),
             Some(Kind::Track) => places.tracks.push(place),
             Some(Kind::Scroll) => {
@@ -426,8 +438,12 @@ fn leaf<Id>(
     control: Control<Id>,
     found: &mut Content<Id>,
 ) -> TaffyResult<NodeId> {
+    let kind = match control {
+        Control::Rows(_) => Kind::Rows,
+        _ => Kind::Control(found.controls.len()),
+    };
     found.controls.push(control);
-    tree.new_leaf_with_context(style, Kind::Control(found.controls.len() - 1))
+    tree.new_leaf_with_context(style, kind)
 }
 
 /// As wide as it needs, also in a column.
@@ -462,16 +478,13 @@ fn node<Id: PartialEq>(
         What::Control(control) => {
             let style = match &control {
                 Control::Label(label) => room(label.fill),
-                // behind all the others, and next to the bar
+                // Behind all the others. Taffy finds no good width for it, that is up to `collect`.
                 Control::Rows(Choosing { rows, .. }) => Style {
                     position: Position::Absolute,
                     inset: Rect {
-                        left: length(0.0),
-                        right: length(scroll::BAR),
                         top: length(0.0),
-                        bottom: auto(),
+                        ..Rect::auto()
                     },
-                    // Taffy takes the height of the window when it has to find out.
                     size: Size {
                         width: auto(),
                         height: length(rows.count as f32 * rows.height),

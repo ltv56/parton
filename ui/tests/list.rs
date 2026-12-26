@@ -330,3 +330,21 @@ fn a_row_that_can_not_be_there_is_not_chosen() {
     let Area { top, bottom, .. } = app.ui.area(&LIST).unwrap();
     assert_eq!(bottom - top, 120.0);
 }
+
+#[test]
+fn rows_end_next_to_the_bar() {
+    let now = Instant::now();
+    let mut ui = Ui::new(Theme::light());
+    ui.set_size((300.0, 300.0), now);
+    let row = |at: usize| {
+        Group::row()
+            .fill()
+            .with(Label::new("Việc").fill())
+            .with(Button::new(at, "Nút"))
+    };
+    let list = ui.list(LIST, 100, 40.0, row).chosen("Việc", None);
+    ui.show(Group::column().padding(30.0).with(list), now);
+    let (list, button) = (ui.area(&LIST).unwrap(), ui.area(&0).unwrap());
+    assert_eq!((list.left, list.right), (30.0, button.right));
+    assert_eq!(list.right, 270.0 - 12.0);
+}
