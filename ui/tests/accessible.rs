@@ -6,20 +6,22 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use parton_ui::{
-    Accessibility, Button, Checkbox, Field, Fields, Group, Label, Picker, Progress, Slider, Switch,
-    Theme, Ui,
+    Accessibility, Button, Checkbox, Field, Fields, Group, Icon, Image, Label, Menu, Picker,
+    Picture, Progress, Slider, Switch, Theme, Ui,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationElement4,
-    IUIAutomationElement6, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
+    CUIAutomation, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation,
+    IUIAutomationElement, IUIAutomationElement4, IUIAutomationElement6,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
     IUIAutomationScrollItemPattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
     IUIAutomationValuePattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
     TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
-    UIA_EditControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_ComboBoxControlTypeId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId,
+    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
     UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RangeValuePatternId,
     UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_SliderControlTypeId,
     UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId,
@@ -48,6 +50,9 @@ const CHOOSE: u32 = WM_APP + 8;
 const TWINS: u32 = WM_APP + 9;
 const TWO_LISTS: u32 = WM_APP + 11;
 const HIGH: u32 = WM_APP + 10;
+const LANGUAGE: u32 = WM_APP + 12;
+const ICON: u32 = WM_APP + 13;
+const PICTURES: u32 = WM_APP + 14;
 
 struct App {
     ui: Ui<&'static str>,
@@ -61,6 +66,12 @@ struct App {
 }
 
 impl App {
+    fn menu(&mut self, chosen: usize) {
+        let menu = Menu::new("language", "Language", Some(chosen));
+        let menu = menu.choice("English").choice("Tiếng Việt").choice("中文");
+        self.ui.show(menu, self.now);
+    }
+
     /// A long list, of which two rows can be seen.
     fn tasks(&mut self, chosen: Option<usize>) {
         self.task = chosen;
@@ -185,6 +196,20 @@ unsafe extern "system" fn wnd_proc(
                 app.ui.show(row, app.now);
             });
         }
+        ICON => {
+            let button = Button::only_icon("delete", Icon::DELETE, "Delete");
+            with_app(|app| app.ui.show(button, app.now));
+        }
+        PICTURES => {
+            let image = Image::from_rgba(1, 1, &[255; 4]);
+            let face = Picture::new(&image, 20.0, 20.0).name("Ánh");
+            let decoration = Picture::new(&image, 20.0, 20.0);
+            let both = Group::row().with(decoration).with(face);
+            with_app(|app| app.ui.show(both, app.now));
+        }
+        LANGUAGE => {
+            with_app(|app| app.menu(0));
+        }
         HIGH => {
             with_app(|app| {
                 app.ui.set_size((300.0, 100.0), app.now);
@@ -230,8 +255,10 @@ unsafe extern "system" fn wnd_proc(
     // long after all that glides stands still
     for _ in 0..2 {
         with_app(|app| {
-            if let Some((_, row)) = app.ui.new_row() {
-                app.tasks(Some(row));
+            match app.ui.new_row() {
+                Some(("language", row)) => app.menu(row),
+                Some((_, row)) => app.tasks(Some(row)),
+                None => {}
             }
             app.ui.tick(app.now);
             if app.ui.wants_rows() {
@@ -743,4 +770,81 @@ fn a_row_has_all_that_is_in_it() {
         "{:?}",
         rows()
     );
+}
+
+#[test]
+fn a_screen_reader_opens_a_menu_and_chooses() {
+    let (window, client) = (Window::new(), automation());
+    assert_eq!(controls(&client, &window).len(), 2);
+    window.post(LANGUAGE);
+    let menu = || {
+        let mut all = controls(&client, &window).into_iter();
+        all.find(|(name, _)| name == "Language")
+            .map(|(_, menu)| menu)
+    };
+    assert!(soon(|| menu().is_some()));
+    let menu = menu().unwrap();
+    let kind = unsafe { menu.CurrentControlType() }.unwrap();
+    assert_eq!(kind, UIA_ComboBoxControlTypeId);
+    let value = || {
+        let value: IUIAutomationValuePattern =
+            unsafe { menu.GetCurrentPatternAs(UIA_ValuePatternId) }.unwrap();
+        unsafe { value.CurrentValue() }
+            .unwrap()
+            .display()
+            .to_string()
+    };
+    assert_eq!(value(), "English");
+    let button: IUIAutomationExpandCollapsePattern =
+        unsafe { menu.GetCurrentPatternAs(UIA_ExpandCollapsePatternId) }.unwrap();
+    let is = |state| unsafe { button.CurrentExpandCollapseState() } == Ok(state);
+    assert!(is(ExpandCollapseState_Collapsed));
+    // the list is in the menu, and the choices are in the list
+    let options = || {
+        let list = inside(&client, &menu).into_iter().next();
+        list.map_or(Vec::new(), |(_, list)| inside(&client, &list))
+    };
+    assert_eq!(options().len(), 0);
+    unsafe { button.Expand() }.unwrap();
+    assert!(soon(|| is(ExpandCollapseState_Expanded)));
+    let names: Vec<_> = options().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["English", "Tiếng Việt", "中文"]);
+    unsafe { button.Collapse() }.unwrap();
+    assert!(soon(
+        || is(ExpandCollapseState_Collapsed) && options().is_empty()
+    ));
+
+    unsafe { button.Expand() }.unwrap();
+    assert!(soon(|| options().len() == 3));
+    let second = &options()[1].1;
+    let choice: IUIAutomationSelectionItemPattern =
+        unsafe { second.GetCurrentPatternAs(UIA_SelectionItemPatternId) }.unwrap();
+    assert!(!unsafe { choice.CurrentIsSelected() }.unwrap().as_bool());
+    unsafe { choice.Select() }.unwrap();
+    assert!(soon(|| value() == "Tiếng Việt"));
+    assert!(is(ExpandCollapseState_Collapsed));
+}
+
+#[test]
+fn a_screen_reader_says_once_what_an_icon_means() {
+    let (window, client) = (Window::new(), automation());
+    assert_eq!(controls(&client, &window).len(), 2);
+    window.post(ICON);
+    assert!(soon(|| controls(&client, &window).len() == 1));
+    let (name, button) = controls(&client, &window).remove(0);
+    assert_eq!(name, "Delete");
+    let button: IUIAutomationElement6 = button.cast().unwrap();
+    assert_eq!(unsafe { button.CurrentFullDescription() }.unwrap(), "");
+}
+
+#[test]
+fn a_screen_reader_skips_a_picture_without_a_name() {
+    let (window, client) = (Window::new(), automation());
+    assert_eq!(controls(&client, &window).len(), 2);
+    window.post(PICTURES);
+    assert!(soon(|| controls(&client, &window).len() == 1));
+    let (name, picture) = controls(&client, &window).remove(0);
+    assert_eq!(name, "Ánh");
+    let kind = unsafe { picture.CurrentControlType() }.unwrap();
+    assert_eq!(kind, UIA_ImageControlTypeId);
 }

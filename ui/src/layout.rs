@@ -4,7 +4,9 @@ use taffy::{LayoutInput, LayoutOutput, Overflow, TaffyResult};
 
 use crate::list::{Choosing, Rows};
 use crate::picker::{self, Choice, Track};
-use crate::{Button, Checkbox, Field, Label, List, Picker, Progress, Slider, Switch};
+use crate::{
+    Button, Checkbox, Field, Label, List, Menu, Picker, Picture, Progress, Slider, Switch,
+};
 use crate::{scroll, slider};
 
 /// Where something is, in units of 1/96 inch from the top left corner of the window.
@@ -17,7 +19,7 @@ pub struct Area {
 }
 
 /// Something to show: a [`Button`], a [`Switch`], a [`Checkbox`], a [`Picker`], a [`Slider`], a [`Progress`],
-/// a [`Field`], a [`Label`] or a [`Group`].
+/// a [`Field`], a [`Menu`], a [`Label`], a [`Picture`] or a [`Group`].
 pub struct Item<Id>(What<Id>);
 
 enum What<Id> {
@@ -37,7 +39,9 @@ pub(crate) enum Control<Id> {
     Slider(Slider<Id>),
     Progress(Progress),
     Field(Field<Id>),
+    Menu(Menu<Id>),
     Label(Label),
+    Picture(Picture),
     /// Behind the rows of a list.
     Rows(Choosing<Id>),
 }
@@ -53,6 +57,8 @@ pub struct Group<Id> {
     scroll: Option<Id>,
     /// Of a list.
     rows: Option<Rows>,
+    /// The room for the scroll bar.
+    bar: f32,
     items: Vec<Item<Id>>,
 }
 
@@ -65,8 +71,8 @@ pub(crate) struct Layout {
 /// What the app wants to know the place of.
 enum Kind {
     Control(usize),
-    /// The control behind the rows of a list.
-    Rows,
+    /// The control behind the rows of a list, and the room for its bar.
+    Rows(f32),
     /// All that is in this row of a list.
     Row(usize),
     Card,
@@ -172,6 +178,7 @@ impl<Id> Group<Id> {
             fill: false,
             scroll: None,
             rows: None,
+            bar: scroll::BAR,
             items: Vec::new(),
         }
     }
@@ -254,6 +261,7 @@ impl<Id: Clone> From<List<Id>> for Item<Id> {
             choice,
             rows,
             items,
+            bar,
         } = list;
         let height = rows.height;
         let space = |rows: usize| Item(What::Slot(rows as f32 * height, None));
@@ -264,6 +272,7 @@ impl<Id: Clone> From<List<Id>> for Item<Id> {
             name,
             rows: rows.clone(),
             chosen,
+            bar,
         });
         let mut group = Group::column().gap(0.0).scroll(id);
         let choosing = choosing.map(|rows| Item(What::Control(Control::Rows(rows))));
@@ -272,6 +281,7 @@ impl<Id: Clone> From<List<Id>> for Item<Id> {
         group.items.extend(rows.there.clone().zip(items).map(slot));
         group.items.push(space(below));
         group.rows = Some(rows);
+        group.bar = bar;
         group.into()
     }
 }
@@ -312,6 +322,12 @@ impl<Id> From<Field<Id>> for Item<Id> {
     }
 }
 
+impl<Id> From<Menu<Id>> for Item<Id> {
+    fn from(menu: Menu<Id>) -> Self {
+        Self(What::Control(Control::Menu(menu)))
+    }
+}
+
 impl<Id> From<Picker<Id>> for Item<Id> {
     fn from(picker: Picker<Id>) -> Self {
         Self(What::Picker(picker))
@@ -321,6 +337,12 @@ impl<Id> From<Picker<Id>> for Item<Id> {
 impl<Id> From<Label> for Item<Id> {
     fn from(label: Label) -> Self {
         Self(What::Control(Control::Label(label)))
+    }
+}
+
+impl<Id> From<Picture> for Item<Id> {
+    fn from(picture: Picture) -> Self {
+        Self(What::Control(Control::Picture(picture)))
     }
 }
 
@@ -410,12 +432,12 @@ impl Layout {
         let place = Place { area, inside, row };
         match self.tree.get_node_context(node) {
             Some(Kind::Control(_)) => places.controls.push(place),
-            Some(Kind::Rows) => {
+            Some(Kind::Rows(bar)) => {
                 // next to the bar
                 let scroll = inside.map_or(area, |at| places.scrolls[at].0.area);
                 let area = Area {
                     left: scroll.left,
-                    right: scroll.right - scroll::BAR,
+                    right: scroll.right - bar,
                     ..area
                 };
                 places.controls.push(Place { area, ..place });
@@ -444,7 +466,7 @@ fn leaf<Id>(
     found: &mut Content<Id>,
 ) -> TaffyResult<NodeId> {
     let kind = match control {
-        Control::Rows(_) => Kind::Rows,
+        Control::Rows(ref rows) => Kind::Rows(rows.bar),
         _ => Kind::Control(found.controls.len()),
     };
     found.controls.push(control);
@@ -539,6 +561,7 @@ fn node<Id: PartialEq>(
                 home: Place::default(),
                 area: Area::default(),
                 at: Motion::new(chosen.unwrap_or(0) as f32),
+                behind: Motion::new(chosen.unwrap_or(0) as f32),
             });
             let style = Style {
                 padding: length(picker::GAP),
@@ -570,6 +593,7 @@ fn node<Id: PartialEq>(
             let before = found.scrolls.len();
             let scrolls = group.scroll.is_some();
             let rows = group.rows;
+            let bar = group.bar;
             found.scrolls.extend(group.scroll.map(|id| (id, rows)));
             let column = group.direction == FlexDirection::Column;
             let items = group.items.into_iter();
@@ -578,7 +602,7 @@ fn node<Id: PartialEq>(
             if scrolls {
                 style.flex_shrink = 0.0;
                 // so nothing is under the bar
-                style.padding.right = length(sides.max(scroll::BAR));
+                style.padding.right = length(sides.max(bar));
             }
             // What scrolls takes the height that is left, so all around it do that too.
             let around = |style: Style| Style {

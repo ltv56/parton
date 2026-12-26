@@ -3,8 +3,8 @@ use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::core::Result;
 use windows_text::TextLayout;
 
-use crate::ui::{Canvas, Key, Look, draw_border, draw_focus};
-use crate::{Area, Theme, shadow, tip};
+use crate::ui::{Canvas, Key, Look, draw_border, draw_focus, sharp};
+use crate::{Area, Theme, flow, shadow, tip};
 
 pub(crate) const HEIGHT: f32 = 32.0;
 /// It gets as wide as there is room for, but not smaller than this.
@@ -216,6 +216,18 @@ pub(crate) fn draw(
     let line = |left, right| round(left, right, y, LINE / 2.0);
     let radius = RADIUS + GROW * look.press.value(now);
     let knob = round(x - radius, x + radius, y, radius);
+    let held = look.press.value(now).clamp(0.0, 1.0);
+    let value = (text.metrics().width > 0.0 && held > 0.0).then(|| {
+        // around the knob before it grew, so it does not move up and down
+        let knob = Area {
+            left: x - RADIUS,
+            top: y - RADIUS,
+            right: x + RADIUS,
+            bottom: y + RADIUS,
+        };
+        tip::above(knob, tip::size(text), canvas.window)
+    });
+    let flows = theme.flowing && canvas.opacity == 1.0;
     // Through a pale knob the line would be seen.
     let hidden = if canvas.opacity < 1.0 { radius } else { 0.0 };
     // SAFETY: the shapes and the colours outlive the calls, and the frame is open.
@@ -231,22 +243,34 @@ pub(crate) fn draw(
             }
         }
         canvas.cast(knob.rect, radius, &theme.knob_shadows)?;
-        brush.SetColor(&theme.handle.d2d());
+        let color = match value {
+            // what is written on the drop has to fit its colour
+            Some(_) if flows => theme.handle.mix(theme.accent, held),
+            _ => theme.handle,
+        };
+        brush.SetColor(&color.d2d());
         target.FillRoundedRectangle(&knob, &brush);
+        if let Some(value) = value.filter(|_| flows) {
+            let there = sharp(value, target);
+            let drop = flow::rise(&knob, there, held, &brush, target)?;
+            let up = (drop.top + drop.bottom - there.top - there.bottom) / 2.0;
+            let along = (drop.left + drop.right - there.left - there.right) / 2.0;
+            let place = D2D_RECT_F {
+                left: there.left + along,
+                top: there.top + up,
+                ..there
+            };
+            brush.SetColor(&theme.on_accent.d2d());
+            brush.SetOpacity(held);
+            tip::write(place, text, &brush, target);
+            brush.SetOpacity(1.0);
+        }
         if focused {
             draw_focus(&knob, theme, &brush, target);
         }
     }
-    let (size, held) = (tip::size(text), look.press.value(now).clamp(0.0, 1.0));
-    if text.metrics().width > 0.0 && held > 0.0 {
-        // around the knob before it grew, so it does not move up and down
-        let knob = Area {
-            left: x - RADIUS,
-            top: y - RADIUS,
-            right: x + RADIUS,
-            bottom: y + RADIUS,
-        };
-        tip::draw(tip::above(knob, size, canvas.window), text, held, canvas)?;
+    if let Some(value) = value.filter(|_| !flows) {
+        tip::draw(value, text, held, canvas)?;
     }
     Ok(())
 }

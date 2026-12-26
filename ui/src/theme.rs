@@ -1,4 +1,5 @@
 use crate::Shadow;
+use crate::ui::PALE;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
@@ -69,14 +70,23 @@ pub struct Theme {
     pub row_hover: Color,
     /// The edge of the chosen row. See-through for none.
     pub row_edge: Color,
+    /// Behind the list of a [`Menu`](crate::Menu).
+    pub menu: Color,
+    pub menu_shadows: Vec<Shadow>,
     /// A tip, and what is written on it.
     pub tip: Color,
     pub on_tip: Color,
     /// The edge of buttons, cards and the like. See-through for none.
     pub border: Color,
+    /// For what can't be used now. None makes it pale instead.
+    pub off: Option<Color>,
     /// The line around the control that the keyboard is on.
     pub focus: Color,
+    /// Whether parts that move leave something behind that catches up, like a drop of water.
+    pub flowing: bool,
     pub font: String,
+    /// For an [`Icon`](crate::Icon).
+    pub icon_font: String,
     pub font_size: f32,
     pub title_size: f32,
     pub small_size: f32,
@@ -176,6 +186,8 @@ impl Theme {
             handle: Color::rgb(0xFFFFFF),
             row_chosen: Color::rgb(0x2F62F0).with_alpha(0.15),
             row_hover: Color::rgb(0xD7D6DE),
+            menu: Color::rgb(0xFFFFFF),
+            menu_shadows: under_menu(0.2),
             tip: Color::rgb(0x2B2B31),
             on_tip: Color::rgb(0xF4F3F7),
             pill: Color::rgb(0xFFFFFF),
@@ -217,6 +229,8 @@ impl Theme {
             row_chosen: Color::NONE,
             row_hover: Color::NONE,
             row_edge: system_color(COLOR_HIGHLIGHT),
+            menu: system_color(COLOR_WINDOW),
+            menu_shadows: Vec::new(),
             tip: system_color(COLOR_WINDOW),
             on_tip: system_color(COLOR_WINDOWTEXT),
             knob_shadows: Vec::new(),
@@ -224,6 +238,7 @@ impl Theme {
             on_pill: system_color(COLOR_HIGHLIGHTTEXT),
             pill_shadows: Vec::new(),
             border: system_color(COLOR_BTNTEXT),
+            off: Some(system_color(COLOR_GRAYTEXT)),
             focus: system_color(COLOR_WINDOWTEXT),
             ..Self::dark()
         }
@@ -236,6 +251,33 @@ impl Theme {
         } = self.window;
         // the eye sees green as the brightest
         0.3 * red + 0.6 * green + 0.1 * blue < 0.5
+    }
+
+    /// The colours of a control that can't be used now. None when it is only pale.
+    pub(crate) fn turned_off(&self) -> Option<Self> {
+        let off = self.off?;
+        Some(Self {
+            on_window: off,
+            quiet: off,
+            hint: off,
+            on_fill: off,
+            accent: off,
+            on_accent: self.window,
+            pill: off,
+            on_pill: self.window,
+            knob: off,
+            handle: off,
+            border: off,
+            main_shadows: Vec::new(),
+            knob_shadows: Vec::new(),
+            pill_shadows: Vec::new(),
+            ..self.clone()
+        })
+    }
+
+    /// What is written in a field that can't be used now.
+    pub(crate) fn off_ink(&self, ink: Color) -> Color {
+        self.off.unwrap_or(self.field.mix(ink, PALE))
     }
 
     /// Light text on a dark window.
@@ -263,6 +305,8 @@ impl Theme {
             row_chosen: Color::rgb(0x5A85F8).with_alpha(0.15),
             row_hover: Color::rgb(0x3A3A41),
             row_edge: Color::NONE,
+            menu: Color::rgb(0x2A2A30),
+            menu_shadows: under_menu(0.45),
             tip: Color::rgb(0x3A3A42),
             on_tip: Color::rgb(0xF4F3F7),
             knob: Color::rgb(0xFFFFFF),
@@ -279,8 +323,11 @@ impl Theme {
                 blur: 6.0,
             }],
             border: Color::NONE,
+            off: None,
             focus: Color::rgb(0xF4F3F7),
+            flowing: false,
             font: font(),
+            icon_font: icon_font(),
             font_size: 14.5,
             title_size: 25.0,
             small_size: 12.5,
@@ -289,6 +336,16 @@ impl Theme {
             card_radius: 16.0,
         }
     }
+}
+
+/// The first one is only a thin edge, so the list does not melt into what is behind it.
+fn under_menu(alpha: f32) -> Vec<Shadow> {
+    let shadow = |alpha, down, blur| Shadow {
+        color: Color::NONE.with_alpha(alpha),
+        down,
+        blur,
+    };
+    vec![shadow(0.12, 0.0, 2.0), shadow(alpha, 10.0, 32.0)]
 }
 
 /// As if the colour shines on the window.
@@ -302,9 +359,16 @@ fn glow(accent: u32) -> Vec<Shadow> {
 
 /// Windows 10 does not have the newer one.
 fn font() -> String {
-    let newer = "Segoe UI Variable Text";
+    one_of("Segoe UI Variable Text", "Segoe UI")
+}
+
+fn icon_font() -> String {
+    one_of("Segoe Fluent Icons", "Segoe MDL2 Assets")
+}
+
+fn one_of(newer: &str, older: &str) -> String {
     let found = FontCollection::system().find(newer, FontWeight::NORMAL, FontStyle::Normal);
-    if found.is_some() { newer } else { "Segoe UI" }.into()
+    if found.is_some() { newer } else { older }.into()
 }
 
 fn system_color(index: SYS_COLOR_INDEX) -> Color {
