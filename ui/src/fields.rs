@@ -329,6 +329,8 @@ impl Input {
             self.text.replace(text);
         }
         if self.host.get().is_invalid() {
+            // a new one has no font yet
+            self.style.replace(None);
             self.create();
         }
         let edit = self.edit.get();
