@@ -15,6 +15,8 @@ cargo test --workspace --locked
 
 The tests compare the pixels of memory bitmaps and use hidden windows, so nothing shows up on the screen and no GPU is needed. What needs a real desktop is in [docs/testing.md](docs/testing.md).
 
+When a dependency changes, and once a week, CI also runs [`cargo deny check`](https://github.com/EmbarkStudios/cargo-deny). It looks for known holes, and for licences that are not in `deny.toml`.
+
 ## Rules for the code
 
 - The app owns the window, the message loop and its data. Parton starts no threads and no timers.
