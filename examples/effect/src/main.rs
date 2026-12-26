@@ -138,8 +138,6 @@ impl App {
 
     /// `x` is where the mouse is in the picture, None when it is not over the bar.
     fn point(&self, x: Option<f32>, now: Instant) {
-        let animated = animations_enabled();
-        let duration = if animated { FOLLOW } else { Duration::ZERO };
         let (mut knob_x, mut knob_up) = (self.knob_x.get(), self.knob_up.get());
         if let Some(x) = x {
             let x = x.clamp(BAR.0 - BAR_HALF, BAR.0 + BAR_HALF);
@@ -147,14 +145,10 @@ impl App {
                 // nobody sees it, so it comes up where the mouse is
                 knob_x = Motion::new(x);
             }
-            knob_x.spring_to(x, duration, now);
+            knob_x.spring_to(x, FOLLOW, now);
         }
         let up = if x.is_some() { 1.0 } else { 0.0 };
-        if animated {
-            knob_up.swing_to(up, KNOB, now);
-        } else {
-            knob_up = Motion::new(up);
-        }
+        knob_up.swing_to(up, KNOB, now);
         self.knob_x.set(knob_x);
         self.knob_up.set(knob_up);
         self.moving.set(true);
