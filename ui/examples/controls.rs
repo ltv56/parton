@@ -1,7 +1,8 @@
 //! A window with the controls of `parton-ui`.
 //!
 //! Run it with `cargo run -p parton-ui --example controls`. It looks like the rest of Windows. Add
-//! `-- light`, `-- dark` or `-- contrast` for one look.
+//! `-- light`, `-- dark` or `-- contrast` for one look, and `flowing` at the end to see parts that move
+//! leave a drop behind.
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -400,6 +401,7 @@ fn follow_theme(hwnd: HWND) {
             font_size: theme.font_size * larger,
             small_size: theme.small_size * larger,
             title_size: theme.title_size * larger,
+            flowing: std::env::args().next_back().as_deref() == Some("flowing"),
             ..theme
         };
         app.ui.set_theme(theme, Instant::now());

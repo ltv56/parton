@@ -23,9 +23,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   is for a number. `Progress` tells how much is done. A `Field` is for text, in one line
   or several, or for a password: `Fields` puts an edit control of Windows into it, so
   input methods work. A button can have a tip. With `enabled(false)` controls are pale,
-  or have the grey of a contrast theme, and are out of reach. `Ui::list` is for many rows, of which only those that can be seen
-  are made, and the user can choose one. A `Menu` is for one of many: `Menus` opens its
-  list in a window of its own. A button can have an `Icon` from the font of Windows. A
-  `Picture` shows an `Image`, which comes from a file or from pixels. `Ui::stale` tells
-  which part of the window is out of date, so a frame draws only that.
+  or have the grey of a contrast theme, and are out of reach. `Ui::list` is for many
+  rows, of which only those that can be seen are made, and the user can choose one. A
+  `Menu` is for one of many: `Menus` opens its list in a window of its own. A button can
+  have an `Icon` from the font of Windows. A `Picture` shows an `Image`, which comes
+  from a file or from pixels. `Ui::stale` tells which part of the window is out of date,
+  so a frame draws only that. With `Theme::flowing`, parts that move leave a drop
+  behind, and the value of a slider comes out of its knob.
 - Four examples: an ordinary window, an overlay, an effect, and controls.
