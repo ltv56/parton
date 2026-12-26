@@ -18,6 +18,7 @@ mod shadow;
 mod slider;
 mod stale;
 mod switch;
+mod text;
 mod theme;
 mod tip;
 mod ui;
