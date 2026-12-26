@@ -3,14 +3,14 @@
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Surface, animations_enabled};
-use parton_ui::{Color, Group, Picker, Switch, Theme, Ui};
+use parton_ui::{Color, Group, Picker, Slider, Switch, Theme, Ui};
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
 
 #[path = "../../tests/bitmap/mod.rs"]
 mod bitmap;
 use bitmap::Bitmap;
 
-const SIZE: (u32, u32) = (300, 60);
+const SIZE: (u32, u32) = (300, 90);
 const PILL: u32 = 0xFF0000;
 
 fn show(ui: &mut Ui<u32>, chosen: u32, now: Instant) {
@@ -49,8 +49,8 @@ fn picture(ui: &Ui<u32>, now: Instant) -> Bitmap {
 
 fn pixels(ui: &Ui<u32>, now: Instant) -> Vec<Vec<u32>> {
     let bitmap = picture(ui, now);
-    let row = |y| (0..SIZE.0).map(|x| bitmap.pixel(x, y) & 0xFFFFFF).collect();
-    (0..SIZE.1).map(row).collect()
+    let all = bitmap.pixels();
+    all.chunks(SIZE.0 as usize).map(<[u32]>::to_vec).collect()
 }
 
 /// The first and the last column with the colour of the pill.
@@ -111,6 +111,45 @@ fn the_knob_of_a_switch_does_it_too() {
         assert!(width(flowing.0) > width(plain.0) + 3, "{plain:?}");
         assert!(plain.1 == flowing.1);
     }
+}
+
+/// The value comes out of the knob and stays with it.
+#[test]
+fn the_value_of_a_slider_hangs_on_the_knob() {
+    let start = Instant::now();
+    let later = |seconds| start + Duration::from_secs(seconds);
+    let [plain, flowing] = [false, true].map(|flowing| {
+        let mut ui = Ui::new(Theme {
+            flowing,
+            accent: Color::rgb(PILL),
+            ..Theme::dark()
+        });
+        ui.set_size((SIZE.0 as f32, 90.0), start);
+        let slider = Slider::new(1, "Cỡ", 0.5).text("50%");
+        ui.show(
+            Group::column()
+                .padding(20.0)
+                .with(Group::column().padding(20.0).with(slider)),
+            start,
+        );
+        let rest = pixels(&ui, start);
+        let area = ui.area(&1).unwrap();
+        let middle = (
+            (area.left + area.right) / 2.0,
+            (area.top + area.bottom) / 2.0,
+        );
+        assert!(ui.mouse_down(middle, start));
+        let held = pixels(&ui, later(5));
+        ui.mouse_up(middle, later(5));
+        let after = pixels(&ui, later(10));
+        assert!(rest == after);
+        assert!(!ui.needs_frame());
+        // straight up from the top of the knob, to the edge of the value
+        let up = middle.1 as usize - 22..middle.1 as usize - 14;
+        up.map(|y| held[y][middle.0 as usize]).collect::<Vec<_>>()
+    });
+    assert!(plain.iter().any(|&pixel| pixel != PILL), "{plain:X?}");
+    assert!(flowing.iter().all(|&pixel| pixel == PILL), "{flowing:X?}");
 }
 
 #[test]

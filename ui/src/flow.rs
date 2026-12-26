@@ -127,7 +127,7 @@ impl Drop {
         };
         let radius = half;
         let pull = radius * ROUND;
-        // SAFETY: the sink is open, and gets whole figures.
+        // SAFETY: the sink is open, and gets a whole figure.
         unsafe {
             sink.BeginFigure(at(left + radius, -half), D2D1_FIGURE_BEGIN_FILLED);
             sink.AddLine(at(right - radius, -half));
@@ -153,19 +153,95 @@ impl Drop {
                 (left + radius, -half),
             ));
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-
-            let (start, middle, end) = self.neck;
-            let half_way = |from: f32, to: f32| (from + to) / 2.0;
-            let (first, last) = (half_way(start, middle), half_way(middle, end));
-            sink.BeginFigure(at(start, -half), D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddBezier(&curve((first, -half), (first, -thin), (middle, -thin)));
-            sink.AddBezier(&curve((last, -thin), (last, -front), (end, -front)));
-            sink.AddLine(at(end, front));
-            sink.AddBezier(&curve((last, front), (last, thin), (middle, thin)));
-            sink.AddBezier(&curve((first, thin), (first, half), (start, half)));
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         }
+        neck(sink, at, self.neck, (half, thin, front));
     }
+}
+
+/// From one shape to another. `way` is where it starts, where it is thinnest and where it ends, and `half` is half
+/// of how thick it is there. `at` makes a point of how far along and how far to the side it is.
+fn neck(
+    sink: &ID2D1GeometrySink,
+    at: impl Fn(f32, f32) -> Vector2,
+    (start, middle, end): (f32, f32, f32),
+    (first, thin, last): (f32, f32, f32),
+) {
+    // along the way at both ends, so it goes over into the edges there
+    let curve = |from: f32, to: f32, side_from: f32, side_to: f32| {
+        let half_way = (from + to) / 2.0;
+        D2D1_BEZIER_SEGMENT {
+            point1: at(half_way, side_from),
+            point2: at(half_way, side_to),
+            point3: at(to, side_to),
+        }
+    };
+    // SAFETY: the sink is open, and gets a whole figure.
+    unsafe {
+        sink.BeginFigure(at(start, -first), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddBezier(&curve(start, middle, -first, -thin));
+        sink.AddBezier(&curve(middle, end, -thin, -last));
+        sink.AddLine(at(end, last));
+        sink.AddBezier(&curve(end, middle, last, thin));
+        sink.AddBezier(&curve(middle, start, thin, first));
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+    }
+}
+
+/// Fills a drop that came out of `knob`, and what still holds it. `part` says how far it is on its way to
+/// `there`. Returns where it is.
+pub(crate) fn rise(
+    knob: &D2D1_ROUNDED_RECT,
+    there: D2D_RECT_F,
+    part: f32,
+    brush: &ID2D1SolidColorBrush,
+    target: &ID2D1DCRenderTarget,
+) -> Result<D2D_RECT_F> {
+    let mix = |from: f32, to: f32| from + (to - from) * part;
+    let from = knob.rect;
+    let drop = D2D_RECT_F {
+        left: mix(from.left, there.left),
+        top: mix(from.top, there.top),
+        right: mix(from.right, there.right),
+        bottom: mix(from.bottom, there.bottom),
+    };
+    let middle = |rect: D2D_RECT_F| (rect.left + rect.right, rect.top + rect.bottom);
+    let ((drop_x, drop_y), (x, y)) = (middle(drop), middle(from));
+    let (drop_x, drop_y, x, y) = (drop_x / 2.0, drop_y / 2.0, x / 2.0, y / 2.0);
+    let (half, radius) = (
+        (drop.right - drop.left) / 2.0,
+        (from.right - from.left) / 2.0,
+    );
+    let round = (drop.bottom - drop.top) / 2.0;
+    let shape = D2D1_ROUNDED_RECT {
+        rect: drop,
+        radiusX: round,
+        radiusY: round,
+    };
+    let thin = radius * (1.0 - (1.0 - 1.5 * NECK) * part);
+    // At the edge of the window it is not right above the knob.
+    let at = |along: f32, side: f32| {
+        let part = if y == drop_y {
+            0.0
+        } else {
+            (y - along) / (y - drop_y)
+        };
+        Vector2::new(x + (drop_x - x) * part + side, along)
+    };
+    // SAFETY: the shapes and the colour outlive the calls, and the frame is open.
+    unsafe {
+        let hold = target.GetFactory()?.CreatePathGeometry()?;
+        let sink = hold.Open()?;
+        neck(
+            &sink,
+            at,
+            (drop_y, (drop_y + y) / 2.0, y),
+            (half, thin, radius),
+        );
+        sink.Close()?;
+        target.FillGeometry(&hold, brush, None);
+        target.FillRoundedRectangle(&shape, brush);
+    }
+    Ok(drop)
 }
 
 #[cfg(test)]
