@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::time::Instant;
 
 use parton::Motion;
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
@@ -11,6 +12,7 @@ use windows::core::Result;
 use windows_text::TextLayout;
 
 use crate::Area;
+use crate::flow;
 use crate::layout::Place;
 use crate::ui::{Canvas, Look, draw_border, draw_focus};
 
@@ -54,6 +56,8 @@ pub(crate) struct Track {
     pub(crate) area: Area,
     /// Where the pill is, 1.5 for the middle between the second and the third choice.
     pub(crate) at: Motion,
+    /// The same for the drop behind it.
+    pub(crate) behind: Motion,
 }
 
 impl<Id> Picker<Id> {
@@ -80,6 +84,10 @@ impl<Id> Picker<Id> {
 }
 
 impl Track {
+    pub(crate) fn is_moving(&self, now: Instant) -> bool {
+        self.at.is_moving(now) || self.behind.is_moving(now)
+    }
+
     /// `choices` are the places of its choices.
     pub(crate) fn draw(
         &self,
@@ -119,7 +127,14 @@ impl Track {
                 target.SetTransform(&before);
                 drawn?;
                 brush.SetColor(&theme.pill.d2d());
-                target.FillRoundedRectangle(&round(pill, theme.button_radius), &brush);
+                let pill = round(pill, theme.button_radius);
+                // a pale one would be seen twice
+                if theme.flowing && canvas.opacity == 1.0 {
+                    let behind = self::pill(self.behind.value(now), choices);
+                    flow::fill(&pill, behind, &brush, target)?;
+                } else {
+                    target.FillRoundedRectangle(&pill, &brush);
+                }
             }
             if focused {
                 draw_focus(&track, theme, &brush, target);

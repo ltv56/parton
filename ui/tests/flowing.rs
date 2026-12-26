@@ -1,0 +1,113 @@
+//! Parts that leave something behind on their way, like a drop of water.
+
+use std::time::{Duration, Instant};
+
+use parton::{Frame, Surface, animations_enabled};
+use parton_ui::{Color, Group, Picker, Theme, Ui};
+use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
+
+#[path = "../../tests/bitmap/mod.rs"]
+mod bitmap;
+use bitmap::Bitmap;
+
+const SIZE: (u32, u32) = (300, 60);
+const PILL: u32 = 0xFF0000;
+
+fn show(ui: &mut Ui<u32>, chosen: u32, now: Instant) {
+    let picker = Picker::new("Cỡ", chosen);
+    let picker = picker.choice(1, "Nhỏ").choice(2, "Vừa").choice(3, "Lớn");
+    ui.show(Group::column().padding(10.0).with(picker), now);
+}
+
+fn shown(flowing: bool, now: Instant) -> Ui<u32> {
+    let mut ui = Ui::new(Theme {
+        flowing,
+        fill: Color::rgb(0),
+        quiet: Color::rgb(0),
+        on_window: Color::rgb(0),
+        pill: Color::rgb(PILL),
+        on_pill: Color::rgb(PILL),
+        pill_shadows: Vec::new(),
+        ..Theme::light()
+    });
+    ui.set_size((SIZE.0 as f32, SIZE.1 as f32), now);
+    show(&mut ui, 1, now);
+    ui
+}
+
+fn pixels(ui: &Ui<u32>, now: Instant) -> Vec<Vec<u32>> {
+    let bitmap = Bitmap::new(SIZE.0, SIZE.1);
+    let surface = Surface::new(96.0).unwrap();
+    let draw = |frame: &Frame| {
+        let target: &ID2D1DCRenderTarget = frame.as_interface();
+        unsafe { target.Clear(Some(&Default::default())) };
+        ui.draw(frame, now)
+    };
+    bitmap.draw(&surface, draw).unwrap();
+    let row = |y| (0..SIZE.0).map(|x| bitmap.pixel(x, y) & 0xFFFFFF).collect();
+    (0..SIZE.1).map(row).collect()
+}
+
+/// The first and the last column with the colour of the pill.
+fn sides(pixels: &[Vec<u32>]) -> (usize, usize) {
+    let columns = 0..SIZE.0 as usize;
+    let mut lit = columns.filter(|&x| pixels.iter().any(|row| row[x] == PILL));
+    let first = lit.next().unwrap();
+    (first, lit.next_back().unwrap())
+}
+
+#[test]
+fn the_pill_leaves_a_drop_behind() {
+    if !animations_enabled() {
+        return;
+    }
+    let start = Instant::now();
+    let on_the_way = start + Duration::from_millis(70);
+    for (from, to) in [(1, 3), (3, 1)] {
+        let [plain, flowing] = [false, true].map(|flowing| {
+            let mut ui = shown(flowing, start - Duration::from_secs(9));
+            show(&mut ui, from, start - Duration::from_secs(5));
+            show(&mut ui, to, start);
+            sides(&pixels(&ui, on_the_way))
+        });
+        let width = |(left, right)| right - left;
+        assert!(width(flowing) > width(plain) + 10, "{plain:?} {flowing:?}");
+        // it is in front of the drop
+        let front = |(left, right)| if to == 3 { right } else { left };
+        assert_eq!(front(flowing), front(plain));
+    }
+}
+
+#[test]
+fn it_ends_as_if_nothing_flowed() {
+    let start = Instant::now();
+    let end = start + Duration::from_secs(5);
+    let [plain, flowing] = [false, true].map(|flowing| {
+        let mut ui = shown(flowing, start);
+        pixels(&ui, start);
+        show(&mut ui, 3, start);
+        let end = pixels(&ui, end);
+        assert!(!ui.needs_frame());
+        end
+    });
+    assert!(plain == flowing);
+}
+
+/// The drop is slower, so it needs frames for longer.
+#[test]
+fn it_is_drawn_until_the_drop_is_there() {
+    if !animations_enabled() {
+        return;
+    }
+    let start = Instant::now();
+    let last = |flowing| {
+        let mut ui = shown(flowing, start);
+        show(&mut ui, 3, start);
+        let mut frames = (0..60).map(|frame| start + Duration::from_millis(frame * 40));
+        frames.position(|now| {
+            pixels(&ui, now);
+            !ui.needs_frame()
+        })
+    };
+    assert!(last(true).unwrap() > last(false).unwrap());
+}

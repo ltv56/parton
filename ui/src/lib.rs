@@ -10,6 +10,7 @@ mod checkbox;
 mod decode;
 mod field;
 mod fields;
+mod flow;
 mod icon;
 mod image;
 mod label;
