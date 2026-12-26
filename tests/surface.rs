@@ -368,3 +368,47 @@ fn a_panic_while_painting_does_not_break_the_next_frame() {
         .unwrap();
     assert_eq!(bitmap.pixel(4, 4), BLUE);
 }
+
+#[test]
+fn a_part_looks_like_the_same_part_of_a_whole_frame() {
+    for dpi in [96.0, 120.0, 144.0, 192.0] {
+        let surface = Surface::new(dpi).unwrap();
+        let (whole, parts) = (Bitmap::new(120, 90), Bitmap::new(120, 90));
+        let paint = |frame: &Frame| {
+            clear(frame, RED);
+            fill(frame, [10.3, 5.0, 40.7, 33.4], BLUE)
+        };
+        whole.draw(&surface, paint).unwrap();
+        let black = |frame: &Frame| fill(frame, [0.0, 0.0, 120.0, 90.0], 0);
+        parts.draw(&surface, black).unwrap();
+        let [left, top, right, bottom] = [7, 13, 51, 48];
+        surface
+            .draw_part(parts.dc.0, [left, top, right, bottom], |frame| {
+                assert_eq!(frame.part(), Some([left, top, right, bottom]));
+                paint(frame)
+            })
+            .unwrap();
+        for (at, (whole, part)) in whole.pixels().iter().zip(parts.pixels()).enumerate() {
+            let (x, y) = (at as i32 % 120, at as i32 / 120);
+            let is_in = (left..right).contains(&x) && (top..bottom).contains(&y);
+            assert_eq!(part, if is_in { *whole } else { 0 }, "{x} {y} at {dpi}");
+        }
+        // the next whole frame has no trace of it
+        parts
+            .draw(&surface, |frame| {
+                assert_eq!(frame.part(), None);
+                paint(frame)
+            })
+            .unwrap();
+        assert!(parts.pixels() == whole.pixels());
+    }
+}
+
+#[test]
+fn an_empty_part_is_refused() {
+    let (surface, bitmap) = (Surface::new(96.0).unwrap(), Bitmap::new(20, 20));
+    for part in [[5, 5, 5, 9], [5, 9, 9, 9], [9, 5, 5, 9]] {
+        let drawn = surface.draw_part(bitmap.dc.0, part, |_| Ok(()));
+        assert_eq!(drawn.unwrap_err().code(), E_INVALIDARG, "{part:?}");
+    }
+}
