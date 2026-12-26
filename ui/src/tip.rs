@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use parton::{Motion, animations_enabled};
+use parton::Motion;
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ROUNDED_RECT,
@@ -83,12 +83,7 @@ impl Tip {
         let format = TextFormat::new(&theme.font, theme.font_size);
         let text = TextLayout::new(&self.text, &format, WIDEST, HIGHEST);
         let mut seen = Motion::new(0.0);
-        let duration = if animations_enabled() {
-            FADE
-        } else {
-            Duration::ZERO
-        };
-        seen.ease_to(1.0, duration, now);
+        seen.ease_to(1.0, FADE, now);
         self.state = State::Shown(text, seen);
         None
     }

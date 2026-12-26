@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use parton::{Frame, LayeredSurface, Motion, animations_enabled};
+use parton::{Frame, LayeredSurface, Motion};
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
@@ -135,18 +135,9 @@ impl App {
     }
 }
 
-/// No time at all when the user turned animations off.
-fn unless_disabled(duration: Duration) -> Duration {
-    if animations_enabled() {
-        duration
-    } else {
-        Duration::ZERO
-    }
-}
-
 fn fade_in() -> Motion {
     let mut opacity = Motion::new(0.0);
-    opacity.ease_to(1.0, unless_disabled(FADE_IN), Instant::now());
+    opacity.ease_to(1.0, FADE_IN, Instant::now());
     opacity
 }
 
@@ -234,7 +225,7 @@ fn start_timer(hwnd: HWND, id: usize, ms: u32) {
 /// The bar is fainter while it is dragged. Grabbing or dropping it can come in the middle of a fade.
 fn fade_to(hwnd: HWND, app: &App, target: f32) {
     let mut opacity = app.opacity.get();
-    opacity.spring_to(target, unless_disabled(FADE_DRAG), Instant::now());
+    opacity.spring_to(target, FADE_DRAG, Instant::now());
     app.opacity.set(opacity);
     start_timer(hwnd, FADE, FRAME_MS);
 }

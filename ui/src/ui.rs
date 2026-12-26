@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use std::time::{Duration, Instant};
 
-use parton::{Frame, Motion, Spring, animations_enabled};
+use parton::{Frame, Motion, Spring};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
@@ -389,14 +389,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     look.on = Motion::new(on);
                 }
                 Some(_) if matches!(control, Control::Progress(_)) => {
-                    let duration = if animations_enabled() {
-                        FILL
-                    } else {
-                        Duration::ZERO
-                    };
-                    look.on.ease_to(on, duration, now);
+                    look.on.ease_to(on, FILL, now);
                 }
-                Some(_) => swing(&mut look.on, on, now),
+                Some(_) => look.on.swing_to(on, PRESS, now),
                 None => self.next += 1,
             }
             // To lay it out again takes most of the time here, and most texts stay as they are.
@@ -437,7 +432,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             if let (Some(_), Some(chosen)) = (old.chosen, track.chosen) {
                 track.at = old.at;
                 if old.chosen != track.chosen {
-                    swing(&mut track.at, chosen as f32, now);
+                    track.at.swing_to(chosen as f32, PRESS, now);
                 }
             }
         }
@@ -816,9 +811,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             return None;
         }
         self.set_focus(Some(id.clone()), true);
-        if animations_enabled()
-            && let Some(shown) = self.shown.iter_mut().find(|shown| shown.id() == Some(&id))
-        {
+        if let Some(shown) = self.shown.iter_mut().find(|shown| shown.id() == Some(&id)) {
             shown.look.press.kick(TAP, PRESS, now);
         }
         self.touch_focus();
@@ -1206,19 +1199,13 @@ impl Look {
         if self.hovered == hovered && self.pressed == pressed {
             return false;
         }
-        let animated = animations_enabled();
         if self.hovered != hovered {
             self.hovered = hovered;
-            let duration = if animated { HOVER } else { Duration::ZERO };
-            self.hover.ease_to(as_number(hovered), duration, now);
+            self.hover.ease_to(as_number(hovered), HOVER, now);
         }
         if self.pressed != pressed {
             self.pressed = pressed;
-            if animated {
-                self.press.swing_to(as_number(pressed), PRESS, now);
-            } else {
-                self.press = Motion::new(as_number(pressed));
-            }
+            self.press.swing_to(as_number(pressed), PRESS, now);
         }
         true
     }
@@ -1581,15 +1568,6 @@ pub(crate) fn grown(shape: &D2D1_ROUNDED_RECT, out: f32) -> D2D1_ROUNDED_RECT {
         },
         radiusX: shape.radiusX + out,
         radiusY: shape.radiusY + out,
-    }
-}
-
-/// A bit past the target and back, or at once when the user turned animations off.
-fn swing(motion: &mut Motion, target: f32, now: Instant) {
-    if animations_enabled() {
-        motion.swing_to(target, PRESS, now);
-    } else {
-        *motion = Motion::new(target);
     }
 }
 

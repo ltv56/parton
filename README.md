@@ -160,15 +160,14 @@ cargo run --release -p effect-example
 `Motion` moves a number to a target over time: an opacity, a position, a size. It has no timer and draws nothing. Ask it for the value of each frame, and stop the timer when it no longer moves.
 
 ```rust
-use parton::{LayeredSurface, Motion, animations_enabled};
+use parton::{LayeredSurface, Motion};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::core::Result;
 
 /// Starts to fade a bar in or out. It can come in the middle of another fade.
 fn fade(opacity: &mut Motion, target: f32) {
-    let duration = Duration::from_millis(if animations_enabled() { 250 } else { 0 });
-    opacity.spring_to(target, duration, Instant::now());
+    opacity.spring_to(target, Duration::from_millis(250), Instant::now());
 }
 
 /// Call this for the timer. Returns whether the timer is still needed.
@@ -198,6 +197,8 @@ fn drop_file(size: &mut Motion, push: &mut Motion, now: Instant) {
 ```
 
 `LOOSE.faster(1.4)` takes the same way in less time. `speed` tells how fast a number changes right now, to stretch or blur something on its way.
+
+When the user turned "Animation effects" off in the settings of Windows, all of these go to the target at once. `animations_enabled` tells it for what you move without a `Motion`.
 
 ### Text
 

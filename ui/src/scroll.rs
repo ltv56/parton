@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use parton::{Motion, animations_enabled};
+use parton::Motion;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETWHEELSCROLLLINES, SystemParametersInfoW, WHEEL_DELTA,
@@ -134,7 +134,7 @@ impl<Id> Scroll<Id> {
         if to == self.to {
             return false;
         }
-        if glide && animations_enabled() {
+        if glide {
             self.to = to;
             self.at.spring_to(to, GLIDE, now);
         } else {
