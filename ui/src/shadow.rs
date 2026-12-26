@@ -22,6 +22,15 @@ pub struct Shadow {
     pub blur: f32,
 }
 
+/// How far they go past the shape at most.
+pub(crate) fn reach(shadows: &[Shadow]) -> f32 {
+    let one = |shadow: &Shadow| {
+        // one more, for the pixels at the edge
+        bell(shadow.blur.clamp(0.0, 100.0)) * 3.0 + shadow.down.abs() + 1.0
+    };
+    shadows.iter().map(one).fold(0.0, f32::max)
+}
+
 /// Shadows that were worked out before. Only their corners differ, so cards of any size share one.
 #[derive(Default)]
 pub(crate) struct Shadows(RefCell<Vec<(Key, Rc<Mask>)>>);

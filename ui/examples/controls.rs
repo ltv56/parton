@@ -222,7 +222,7 @@ impl App {
         Group::column().with(write).with(off)
     }
 
-    fn paint(&mut self, hwnd: HWND, hdc: HDC) -> Result<()> {
+    fn paint(&mut self, hwnd: HWND, hdc: HDC, part: RECT) -> Result<()> {
         let mut client = RECT::default();
         unsafe { GetClientRect(hwnd, &mut client)? };
         let (width, height) = (client.right as u32, client.bottom as u32);
@@ -237,7 +237,11 @@ impl App {
             b: window.blue,
             a: 1.0,
         };
-        self.surface.draw(hdc.0, width, height, |frame| {
+        if part.right <= part.left || part.bottom <= part.top {
+            return Ok(());
+        }
+        let part = [part.left, part.top, part.right, part.bottom];
+        self.surface.draw_part(hdc.0, part, |frame| {
             let target: &ID2D1DCRenderTarget = frame.as_interface();
             unsafe { target.Clear(Some(&background)) };
             self.ui.draw(frame, Instant::now())
@@ -296,7 +300,7 @@ fn with_app<R>(change: impl FnOnce(&mut App) -> R) -> Option<R> {
 fn paint(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-    if let Some(Err(e)) = with_app(|app| app.paint(hwnd, hdc)) {
+    if let Some(Err(e)) = with_app(|app| app.paint(hwnd, hdc, ps.rcPaint)) {
         eprintln!("paint failed: {e}");
     }
     let _ = unsafe { EndPaint(hwnd, &ps) };
@@ -530,7 +534,16 @@ fn run(hwnd: HWND) -> Result<()> {
         };
         if frame.is_some() && woken == WAIT_OBJECT_0 {
             frame = None;
-            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+            if let Some(Some([left, top, right, bottom])) = with_app(|app| app.ui.stale(scale)) {
+                let part = RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                };
+                let _ = unsafe { InvalidateRect(Some(hwnd), Some(&part), false) };
+            }
         }
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {

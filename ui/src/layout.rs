@@ -101,6 +101,30 @@ impl Area {
         }
     }
 
+    pub(crate) fn grown(self, by: f32) -> Self {
+        Self {
+            left: self.left - by,
+            top: self.top - by,
+            right: self.right + by,
+            bottom: self.bottom + by,
+        }
+    }
+
+    /// The smallest one that has both in it.
+    pub(crate) fn around(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
+    pub(crate) fn touches(self, other: Self) -> bool {
+        let both = self.both(other);
+        both.left < both.right && both.top < both.bottom
+    }
+
     /// The part that is in both. When there is none, it has no point in it.
     pub(crate) fn both(self, other: Self) -> Self {
         Self {

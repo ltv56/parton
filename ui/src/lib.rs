@@ -16,6 +16,7 @@ mod progress;
 mod scroll;
 mod shadow;
 mod slider;
+mod stale;
 mod switch;
 mod theme;
 mod tip;
