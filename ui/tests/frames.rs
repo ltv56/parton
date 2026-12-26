@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use parton::{Frame, Surface, animations_enabled};
 use parton_ui::{
-    Button, Checkbox, Field, Group, Key, Label, Picker, Progress, Slider, Switch, Theme, Ui,
+    Button, Checkbox, Color, Field, Group, Key, Label, Picker, Progress, Shadow, Slider, Switch,
+    Theme, Ui,
 };
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget;
@@ -278,4 +279,70 @@ fn a_part_that_misses_something_leaves_it_for_the_next_frame() {
     assert_eq!(draw([0, 0, 320, 100]), Some(all));
     assert_eq!(draw(all), None);
     assert!(!app.ui.needs_frame());
+}
+
+/// Shows one and then the other, with the mouse button down near the right edge.
+fn changes(before: impl Fn() -> Group<u32>, after: impl Fn() -> Group<u32>) {
+    let start = Instant::now();
+    let later = |seconds| start + Duration::from_secs(seconds);
+    let (surface, parts, whole) = (
+        Surface::new(96.0).unwrap(),
+        Bitmap::new(320, 260),
+        Bitmap::new(320, 260),
+    );
+    // softer than ours, so it goes further out
+    let shadow = Shadow {
+        color: Color::rgb(0xFFFFFF),
+        down: 4.0,
+        blur: 20.0,
+    };
+    let theme = Theme {
+        pill_shadows: vec![shadow],
+        ..Theme::dark()
+    };
+    let mut app = App::new(theme, start);
+    app.ui.show(before(), later(1));
+    app.ui.mouse_down((248.0, 76.0), later(1));
+    let draw = |app: &App, now| {
+        let frame = |frame: &Frame| paint(app, frame, now);
+        if let Some(part) = app.ui.stale(1.0) {
+            surface.draw_part(parts.dc.0, part, frame).unwrap();
+        }
+        surface.draw(whole.dc.0, 320, 260, frame).unwrap();
+        assert!(parts.pixels() == whole.pixels());
+    };
+    draw(&app, later(1));
+    draw(&app, later(2));
+    app.ui.show(after(), later(3));
+    draw(&app, later(3));
+}
+
+#[test]
+fn nothing_of_a_long_value_stays() {
+    let slider = |text: &'static str| {
+        move || {
+            let slider = Slider::new(SLIDER, "Size", 1.0).text(text);
+            Group::column().padding(60.0).with(slider)
+        }
+    };
+    changes(slider("one hundred and fifty"), slider("2"));
+}
+
+#[test]
+fn a_choice_can_be_there_at_once() {
+    // nothing is chosen at first
+    let picker = |chosen| {
+        move || {
+            let picker = Picker::new("Look", chosen).choice(LIGHT, "Light");
+            let picker = picker.choice(DARK, "Dark");
+            Group::row().padding(120.0).with(picker)
+        }
+    };
+    changes(picker(0), picker(DARK));
+}
+
+#[test]
+fn a_card_can_come_without_moving_anything() {
+    let column = || Group::column().padding(20.0).with(Label::new("Tên"));
+    changes(column, move || column().card());
 }
