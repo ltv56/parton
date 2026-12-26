@@ -504,14 +504,16 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             };
             *row < count
         });
-        if let Some(open) = &mut self.menu {
+        if let Some(open) = &self.menu {
             let shown = self.shown.iter().find(|shown| shown.id() == Some(&open.id));
-            let count = match shown.map(|shown| &shown.control) {
-                Some(Control::Menu(menu)) if menu.enabled => menu.choices.len(),
-                _ => 0,
+            let old = before.iter().find(|old| old.control.id() == Some(&open.id));
+            let choices = |control: Option<&Control<Id>>| match control {
+                Some(Control::Menu(menu)) if menu.enabled => Some(menu.choices.clone()),
+                _ => None,
             };
-            open.row = open.row.filter(|row| *row < count);
-            if count == 0 {
+            let now_there = choices(shown.map(|shown| &shown.control));
+            // the numbers of its rows only fit the choices it had
+            if now_there.is_none() || now_there != choices(old.map(|old| &old.control)) {
                 self.close_menu(now);
             }
         }

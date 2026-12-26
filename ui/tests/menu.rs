@@ -169,3 +169,18 @@ fn letters_go_to_a_choice() {
     ui.focus_next(false);
     assert!(!ui.letter('c', now));
 }
+
+/// Each choice has a number for screen readers. More of them would take the numbers of other controls.
+#[test]
+fn it_closes_when_there_are_other_choices() {
+    let now = Instant::now();
+    for other in [
+        menu(0).choice("Français"),
+        Menu::new(1, "Ngôn ngữ", None).choice("English"),
+    ] {
+        let mut ui = shown(menu(0), now);
+        click(&mut ui, 1, now);
+        show(&mut ui, other, now);
+        assert!(!ui.escape(now));
+    }
+}
