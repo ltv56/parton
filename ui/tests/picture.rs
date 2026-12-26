@@ -84,6 +84,17 @@ fn a_cropped_one_fills_its_place() {
 }
 
 #[test]
+fn a_cropped_one_keeps_its_shape() {
+    // what sticks out on the left and on the right is white
+    let row = (0..80).flat_map(|x| [if (20..60).contains(&x) { 0 } else { 255 }, 255, 255, 255]);
+    let image = Image::from_rgba(80, 40, &row.collect::<Vec<u8>>().repeat(40));
+    let bitmap = drawn(&shown(Picture::new(&image, 40.0, 40.0).crop()), 1.0);
+    for x in 0..40 {
+        assert_eq!(at(&bitmap, x, 20), 0x00FFFF, "{x}");
+    }
+}
+
+#[test]
 fn a_very_thin_one_can_be_cropped_too() {
     let bitmap = drawn(
         &shown(Picture::new(&halves(2, 30_000), 40.0, 40.0).crop()),
