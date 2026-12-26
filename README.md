@@ -8,8 +8,8 @@ Parton is a toolkit, not a framework. Your app keeps its window, its message loo
 
 ## What is not there yet
 
-- Pictures and icons. So far the crate `parton-ui` has buttons, switches, checkboxes, pickers, sliders, progress lines, text fields, labels, long lists and menus, in rows and columns, on cards, and in parts that scroll. The rest you draw yourself with Direct2D.
-- Accessibility for what you draw yourself. A screen reader finds nothing in a picture. It does find the controls of `parton-ui`.
+- More controls. So far the crate `parton-ui` has buttons, icons, switches, checkboxes, pickers, sliders, progress lines, text fields, labels, pictures, long lists and menus, in rows and columns, on cards, and in parts that scroll. The rest you draw yourself with Direct2D.
+- Accessibility for what you draw yourself. A screen reader finds nothing in it. It does find the controls of `parton-ui`.
 - Parts for apps that talk to each other, and tools to test an app from the outside. Both are planned.
 
 It is tested on Windows 11 and on the Windows Server of GitHub Actions. Nobody has tried it on Windows 10 yet.
