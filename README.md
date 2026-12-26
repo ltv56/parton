@@ -236,7 +236,7 @@ It panics instead of returning errors: on a negative width, so clamp the width o
 
 ## Controls
 
-`parton-ui` is a crate of its own, so an app that only draws does not pay for it. You say which controls there are, in rows and columns, pass on what the mouse and the keyboard do, and get back the `id` of the one that was clicked. It keeps the small things: what is under the mouse, what has the focus, what is still moving.
+`parton-ui` is a crate of its own, so an app that only draws does not pay for it. You say which controls there are, in rows and columns, pass on what the mouse and the keyboard do, and get back the `id` of the one that was clicked. It keeps the small things: what is under the mouse, what has the focus, what is still moving. It also tells which part of the window has to be drawn again, so a moving switch does not cost a whole window.
 
 It follows the light, dark or contrast theme of Windows, or takes colours and sizes of your own. Screen readers find them through [AccessKit](https://github.com/AccessKit/accesskit). To try it, and to see how it fits into a message loop:
 

@@ -22,7 +22,7 @@ const SIDE: f32 = 10.0;
 const TOP: f32 = 6.0;
 const RADIUS: f32 = 8.0;
 /// Between the control and the tip.
-const GAP: f32 = 8.0;
+pub(crate) const GAP: f32 = 8.0;
 /// Between the tip and the edge of the window.
 const EDGE: f32 = 4.0;
 
@@ -91,6 +91,14 @@ impl Tip {
         seen.ease_to(1.0, duration, now);
         self.state = State::Shown(text, seen);
         None
+    }
+
+    /// Where it is, under its control. None when it is not shown.
+    pub(crate) fn area(&self, control: Area, window: (f32, f32)) -> Option<Area> {
+        match &self.state {
+            State::Shown(text, _) => Some(under(control, size(text), window)),
+            State::Waits(_) | State::Gone => None,
+        }
     }
 
     pub(crate) fn draw(&self, control: Area, canvas: &Canvas) -> Result<()> {

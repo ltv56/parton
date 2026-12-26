@@ -4,7 +4,7 @@ use windows::core::Result;
 use windows_text::TextLayout;
 
 use crate::ui::{Canvas, Key, Look, draw_border, draw_focus};
-use crate::{Area, tip};
+use crate::{Area, Theme, shadow, tip};
 
 pub(crate) const HEIGHT: f32 = 32.0;
 /// It gets as wide as there is room for, but not smaller than this.
@@ -19,7 +19,7 @@ const LINE: f32 = 6.0;
 ///
 /// It moves nothing by itself. [`Ui::new_value`](crate::Ui::new_value) tells the app where the user wants it, and
 /// the app says with [`Ui::show`](crate::Ui::show) where it is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Slider<Id> {
     pub(crate) id: Id,
     pub(crate) name: String,
@@ -168,6 +168,26 @@ impl<Id> Slider<Id> {
 /// Where the middle of the knob can be: the first place, and how far it goes from there.
 fn way(left: f32, right: f32) -> (f32, f32) {
     (left + RADIUS, (right - left - 2.0 * RADIUS).max(0.0))
+}
+
+/// Around the knob, as large as it is at rest.
+pub(crate) fn knob(area: Area, part: f32) -> Area {
+    let (first, width) = way(area.left, area.right);
+    let x = first + part.clamp(0.0, 1.0) * width;
+    let y = (area.top + area.bottom) / 2.0;
+    Area {
+        left: x - RADIUS,
+        top: y - RADIUS,
+        right: x + RADIUS,
+        bottom: y + RADIUS,
+    }
+}
+
+/// How far from the knob something is drawn: its shadow, and its value above it while the user moves it.
+pub(crate) fn reach(text: &TextLayout, theme: &Theme) -> f32 {
+    let (width, height) = tip::size(text);
+    let shadow = shadow::reach(&theme.knob_shadows) + GROW;
+    width.max(height + tip::GAP).max(shadow) + 1.0
 }
 
 pub(crate) fn draw(

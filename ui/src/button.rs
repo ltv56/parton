@@ -1,5 +1,5 @@
 /// A button with a text on it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Button<Id> {
     pub(crate) id: Id,
     pub(crate) text: String,

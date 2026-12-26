@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::ops::Range;
+
 use std::time::{Duration, Instant};
 
 use parton::{Frame, Motion, Spring, animations_enabled};
@@ -17,7 +17,9 @@ use crate::accessibility::{CLICK, FOCUS, MOVE, SHOW};
 use crate::layout::{Control, Layout, Place};
 use crate::picker::{self, Choice, Track};
 use crate::scroll::Scroll;
-use crate::shadow::{Shadows, scale};
+use crate::shadow::{Shadows, reach, scale};
+use crate::stale::Stale;
+use crate::text::{ONE_LINE, Text};
 use crate::tip::Tip;
 use crate::{
     Area, Button, Checkbox, Field, Item, Label, Shadow, Slider, Switch, Theme, checkbox, field,
@@ -27,10 +29,6 @@ use crate::{
 const SIDE: f32 = 15.0;
 /// How far apart the lines of an ordinary text are. A bit more than the font wants is easier to read.
 const LINES: f32 = 1.085;
-/// Wider than any screen, so a text stays on one line.
-const ONE_LINE: f32 = 100_000.0;
-/// A word that is longer may be cut in two, so it does not push the next control out of the window.
-const LONG_WORD: f32 = 120.0;
 /// Shadows and the line around the focus don't go further out than this.
 const REACH: f32 = 64.0;
 const HOVER: Duration = Duration::from_millis(150);
@@ -51,6 +49,8 @@ const TAP: f32 = 40.0;
 const BORDER: f32 = 1.0;
 const FOCUS_GAP: f32 = 2.0;
 const FOCUS_WIDTH: f32 = 2.0;
+/// How far the line goes past the control, and one more for the pixels at its edge.
+const RING: f32 = FOCUS_GAP + FOCUS_WIDTH + 1.0;
 
 /// The controls of one window.
 ///
@@ -95,7 +95,7 @@ pub struct Ui<Id> {
     active: bool,
     /// The keyboard is in a field, which is a window of its own.
     typing: bool,
-    needs_frame: Cell<bool>,
+    stale: Stale,
     /// Goes up when there is something new to tell a screen reader.
     version: u64,
     /// The number for the next control that was not there before.
@@ -120,13 +120,49 @@ struct Shown<Id> {
     control: Control<Id>,
     /// Stands for it outside of the app, and is not used again.
     number: usize,
-    text: TextLayout,
+    text: Text,
     home: Place,
     /// Where it is now, after all scrolling.
     area: Area,
     /// The part of the window where it can be seen. None for all of it.
     window: Option<Area>,
     look: Look,
+}
+
+/// A control that was there until now.
+struct Old<Id> {
+    control: Control<Id>,
+    number: usize,
+    /// None when the new one has it.
+    text: Cell<Option<Text>>,
+    look: Look,
+    area: Area,
+    window: Option<Area>,
+    /// With everything that was drawn around it.
+    around: Area,
+}
+
+impl<Id> Old<Id> {
+    fn new(shown: Shown<Id>, theme: &Theme) -> Self {
+        Self {
+            around: shown.around(theme),
+            control: shown.control,
+            number: shown.number,
+            text: Cell::new(Some(shown.text)),
+            look: shown.look,
+            area: shown.area,
+            window: shown.window,
+        }
+    }
+}
+
+/// Where the cards and the like are.
+#[derive(PartialEq)]
+struct Frames {
+    cards: Vec<Place>,
+    tracks: Vec<Area>,
+    /// What can be seen of each one, how far up it moves what is in it, and what the user takes hold of.
+    scrolls: Vec<(Area, f32, Option<Area>)>,
 }
 
 /// What every control needs to draw itself.
@@ -190,7 +226,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             reveal: false,
             active: true,
             typing: false,
-            needs_frame: Cell::new(true),
+            stale: Stale::all(),
             version: 0,
             next: 1,
         }
@@ -234,6 +270,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     /// Finds the place for everything, and draws it there.
     fn place(&mut self, now: Instant) {
+        self.arrange(now);
+        self.changed();
+        self.follow_mouse(now);
+    }
+
+    fn arrange(&mut self, now: Instant) {
         let Some(layout) = &mut self.layout else {
             return;
         };
@@ -245,10 +287,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             // It may have been asked about another width last.
             let width = area.right - area.left;
             match shown.control {
-                Control::Label(_) => shown.text.set_max_size(width, ONE_LINE),
+                Control::Label(_) => shown.text.set_width(width),
                 Control::Checkbox(_) => {
                     let width = (width - checkbox::TEXT).max(0.0);
-                    shown.text.set_max_size(width, ONE_LINE);
+                    shown.text.set_width(width);
                 }
                 _ => {}
             }
@@ -261,8 +303,41 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             scroll.place(home, content);
         }
         self.settle(now);
-        self.changed();
-        self.follow_mouse(now);
+    }
+
+    /// Everything that has a place of its own and is no control.
+    fn frames(&self) -> Frames {
+        let scrolls = self.scrolls.iter();
+        Frames {
+            cards: self.cards.clone(),
+            tracks: self.tracks.iter().map(|track| track.area).collect(),
+            scrolls: scrolls
+                .map(|scroll| (scroll.window, scroll.up, scroll.thumb()))
+                .collect(),
+        }
+    }
+
+    /// After [`show`](Self::show): draws again what is not the same as `before`. When something moved, that is
+    /// everything.
+    fn touch_changes(&self, before: &[Old<Id>], tracks: &[Track], frames: &Frames) {
+        let pairs = || before.iter().zip(&self.shown);
+        let stayed = before.len() == self.shown.len()
+            && pairs().all(|(old, new)| {
+                (old.number, old.area, old.window) == (new.number, new.area, new.window)
+            })
+            && *frames == self.frames();
+        if !stayed {
+            return self.stale.add_all();
+        }
+        for (old, new) in pairs().filter(|(old, new)| old.control != new.control) {
+            self.touch(old.around);
+            self.touch(new.around(&self.theme));
+        }
+        for (old, new) in tracks.iter().zip(&self.tracks) {
+            if (&old.choices, old.chosen, old.enabled) != (&new.choices, new.chosen, new.enabled) {
+                self.touch(self.around_track(new));
+            }
+        }
     }
 
     /// Moves everything to where it is `now`, with what the user scrolled.
@@ -286,12 +361,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     ///
     /// A button with an `id` that was there before goes on with what it was doing.
     pub fn show(&mut self, content: impl Into<Item<Id>>, now: Instant) {
-        let before = std::mem::take(&mut self.shown);
+        let frames = self.frames();
+        let before = std::mem::take(&mut self.shown).into_iter();
+        let before: Vec<_> = before.map(|shown| Old::new(shown, &self.theme)).collect();
         let tracks = std::mem::take(&mut self.tracks);
         let (layout, content) = Layout::new(content.into());
         let of_kind = |kind: fn(&Control<Id>) -> bool| {
             let before = before.iter();
-            before.filter(move |old| kind(&old.control))
+            before.filter(move |old: &&Old<Id>| kind(&old.control))
         };
         let mut labels = of_kind(|old| matches!(old, Control::Label(_)));
         let mut lines = of_kind(|old| matches!(old, Control::Progress(_)));
@@ -300,7 +377,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 // They have no name, so the first one stays the first one.
                 Control::Label(_) => labels.next(),
                 Control::Progress(_) => lines.next(),
-                _ => before.iter().find(|old| old.id() == control.id()),
+                _ => before.iter().find(|old| old.control.id() == control.id()),
             };
             let on = control.part();
             let (number, mut look) =
@@ -322,8 +399,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 Some(_) => swing(&mut look.on, on, now),
                 None => self.next += 1,
             }
+            // To lay it out again takes most of the time here, and most texts stay as they are.
+            let kept = old
+                .filter(|old| writing(&old.control, &self.theme) == writing(&control, &self.theme))
+                .and_then(|old| old.text.take());
             Shown {
-                text: lay_out(&control, &self.theme),
+                text: kept.unwrap_or_else(|| lay_out(&control, &self.theme)),
                 control,
                 number,
                 home: Place::default(),
@@ -342,13 +423,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.scrolls = scrolls.collect();
         for track in &mut self.tracks {
             // It is the one from before when it has the same first choice.
-            let first = |shown: &[Shown<Id>], choices: &Range<usize>| {
-                shown.get(choices.start).map(|shown| shown.number)
-            };
             let old = tracks.iter().find(|old| {
                 !track.choices.is_empty()
                     && old.choices.len() == track.choices.len()
-                    && first(&before, &old.choices) == first(&self.shown, &track.choices)
+                    && before[old.choices.start].number == self.shown[track.choices.start].number
             });
             let Some(old) = old else {
                 track.number = self.next;
@@ -372,7 +450,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         });
         self.focus = self.focus.take().filter(|id| self.has(id));
         self.wanted = self.wanted.take().filter(|(id, _)| self.has(id));
-        self.place(now);
+        self.arrange(now);
+        self.touch_changes(&before, &tracks, &frames);
+        self.version += 1;
+        self.follow_mouse(now);
     }
 
     /// For `WM_MOUSEMOVE`, and with None for `WM_MOUSELEAVE`.
@@ -445,12 +526,16 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         if !self.scrolls.iter().any(Scroll::is_moving) {
             return;
         }
+        for scroll in self.scrolls.iter().filter(|scroll| scroll.is_moving()) {
+            self.touch(scroll.window);
+        }
+        self.touch_tip();
         self.settle(now);
+        self.touch_tip();
         self.follow_mouse(now);
-        self.needs_frame.set(true);
         if !self.scrolls.iter().any(Scroll::is_moving) {
             // Now it is worth telling a screen reader.
-            self.changed();
+            self.version += 1;
         }
     }
 
@@ -514,11 +599,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         if self.held.is_some() || self.bar.is_some() {
             return None;
         }
+        let was_there = self.tip_area();
         let old = self.tip.take();
         let was_shown = old.as_ref().is_some_and(Tip::is_shown);
         let Some(shown) = self.with_tip() else {
-            if was_shown {
-                self.needs_frame.set(true);
+            if let Some(area) = was_there {
+                self.touch(area);
             }
             return None;
         };
@@ -528,10 +614,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             _ => Tip::new(number, text, was_shown, now),
         };
         let wait = tip.wait(&self.theme, now);
-        if tip.is_shown() && !was_shown {
-            self.needs_frame.set(true);
-        }
         self.tip = Some(tip);
+        let there = self.tip_area();
+        if there != was_there {
+            for area in [was_there, there].into_iter().flatten() {
+                self.touch(area);
+            }
+        }
         wait
     }
 
@@ -554,9 +643,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         };
         let mut tip = Tip::new(shown.number, shown.control.tip(), false, Instant::now());
         tip.go();
-        if self.tip.replace(tip).is_some_and(|old| old.is_shown()) {
-            self.needs_frame.set(true);
-        }
+        self.touch_tip();
+        self.tip = Some(tip);
     }
 
     /// Where the user moved a [`Slider`](crate::Slider). Ask after your messages, where you also ask
@@ -571,9 +659,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn set_active(&mut self, active: bool) {
         if self.active != active {
             self.active = active;
-            if self.focus_shown && self.focus.is_some() {
-                self.needs_frame.set(true);
-            }
+            self.touch_focus();
         }
     }
 
@@ -694,13 +780,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// The user writes there, but it may be scrolled away.
     pub(crate) fn show_focus(&mut self) {
         self.reveal = true;
-        self.needs_frame.set(true);
+        self.touch_focus();
     }
 
     pub(crate) fn set_typing(&mut self, typing: bool) {
         if self.typing != typing {
             self.typing = typing;
-            self.needs_frame.set(true);
+            self.touch_focus();
         }
     }
 
@@ -734,7 +820,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         {
             shown.look.press.kick(TAP, PRESS, now);
         }
-        self.needs_frame.set(true);
+        self.touch_focus();
         Some(id)
     }
 
@@ -807,7 +893,46 @@ impl<Id: Clone + PartialEq> Ui<Id> {
 
     fn changed(&mut self) {
         self.version += 1;
-        self.needs_frame.set(true);
+        self.stale.add_all();
+    }
+
+    /// The next frame draws this again.
+    fn touch(&self, area: Area) {
+        self.stale.add(area, self.size);
+    }
+
+    fn touch_focus(&self) {
+        let Some(at) = self.focus_at() else {
+            return;
+        };
+        self.touch(match self.track_of(at) {
+            Some(track) => self.around_track(track),
+            None => self.shown[at].around(&self.theme),
+        });
+    }
+
+    fn touch_tip(&self) {
+        if let Some(area) = self.tip_area() {
+            self.touch(area);
+        }
+    }
+
+    fn tip_area(&self) -> Option<Area> {
+        let tip = self.tip.as_ref()?;
+        let mut shown = self.shown.iter();
+        let control = shown.find(|shown| shown.number == tip.number)?;
+        let area = tip.area(control.area, self.size)?;
+        Some(area.grown(1.0))
+    }
+
+    /// With everything that is drawn around it.
+    fn around_track(&self, track: &Track) -> Area {
+        let reach = reach(&self.theme.pill_shadows).max(RING);
+        let area = track.area.grown(reach);
+        match track.home.inside {
+            Some(at) => area.both(self.scrolls[at].window),
+            None => area,
+        }
     }
 
     fn has(&self, id: &Id) -> bool {
@@ -817,9 +942,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     fn set_focus(&mut self, focus: Option<Id>, shown: bool) {
         self.reveal |= shown;
         if self.focus != focus || self.focus_shown != shown {
+            self.touch_focus();
             self.focus = focus;
             self.focus_shown = shown;
-            self.changed();
+            self.touch_focus();
+            self.version += 1;
         }
     }
 
@@ -829,7 +956,27 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     ///
     /// It stays true until you draw. So don't wait for frames while the window is hidden or minimized.
     pub fn needs_frame(&self) -> bool {
-        self.needs_frame.get()
+        !self.stale.is_none()
+    }
+
+    /// The part of the window that the next frame has to draw: left, top, right and bottom in pixels. None when
+    /// [`needs_frame`](Self::needs_frame) is false. `scale` is 1 at 96 DPI.
+    ///
+    /// Give it to `InvalidateRect`, and draw what `BeginPaint` returns with
+    /// [`Surface::draw_part`](parton::Surface::draw_part). That takes far less time than the whole window. You can
+    /// always draw the whole window instead.
+    pub fn stale(&self, scale: f32) -> Option<[i32; 4]> {
+        // so an edge at a whole pixel stays there
+        const ALMOST: f32 = 0.01;
+        let area = self.stale.area(self.size)?;
+        let down = |place: f32| (place * scale + ALMOST).floor() as i32;
+        let up = |place: f32| (place * scale - ALMOST).ceil() as i32;
+        Some([
+            down(area.left),
+            down(area.top),
+            up(area.right),
+            up(area.bottom),
+        ])
     }
 
     /// The mouse can leave a slider while it moves the knob, up and down too.
@@ -880,8 +1027,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             None => self.bar_under_mouse().filter(|_| self.held.is_none()),
         };
         if self.lit_bar != bar {
+            for at in [self.lit_bar, bar].into_iter().flatten() {
+                if let Some(scroll) = self.scrolls.get(at) {
+                    self.touch(scroll.bar());
+                }
+            }
             self.lit_bar = bar;
-            self.needs_frame.set(true);
         }
         let over = self.over().cloned();
         for shown in &mut self.shown {
@@ -894,18 +1045,34 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             // While one is held, the others do not light up.
             let hovered = over.as_ref() == id && (held || self.held.is_none());
             if shown.look.change(hovered, hovered && held, now) {
-                self.needs_frame.set(true);
+                self.stale.add(shown.moving(&self.theme, now), self.size);
             }
         }
     }
 
     /// Draws the controls as they are `now`. Everything else in the frame is up to the app, also what is
     /// behind them.
+    ///
+    /// In a frame for one part of the window it leaves out what is not in it.
     pub fn draw(&self, frame: &Frame, now: Instant) -> Result<()> {
         let target: &ID2D1DCRenderTarget = frame.as_interface();
+        let part = frame.part().map(|edges| {
+            let [left, top, right, bottom] = edges.map(|edge| edge as f32 / scale(target));
+            Area {
+                left,
+                top,
+                right,
+                bottom,
+            }
+        });
+        let is_in = |area: Area| part.is_none_or(|part| part.touches(area));
+        let card_reach = reach(&self.theme.card_shadows).max(1.0);
         for card in &self.cards {
             let scroll = card.inside.map(|at| &self.scrolls[at]);
             let area = card.area.up(scroll.map_or(0.0, |scroll| scroll.up));
+            if !is_in(area.grown(card_reach)) {
+                continue;
+            }
             let window = scroll.map(|scroll| scroll.window);
             within(window, area, target, || self.draw_card(area, target))?;
         }
@@ -924,6 +1091,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         };
         let focus = self.focus_at().filter(|_| self.focus_shown && self.active);
         for track in self.tracks.iter().filter(|track| !track.choices.is_empty()) {
+            if !is_in(self.around_track(track)) {
+                continue;
+            }
             let area = sharp(track.area, target);
             let choices = self.shown[track.choices.clone()].iter();
             let choices: Vec<_> = choices.map(|shown| sharp(shown.area, target)).collect();
@@ -934,6 +1104,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             })?;
         }
         for (at, shown) in self.shown.iter().enumerate() {
+            if !is_in(shown.around(theme)) {
+                continue;
+            }
             let focused = focus == Some(at);
             let (area, look) = (sharp(shown.area, target), &shown.look);
             let canvas = pale(shown.control.is_enabled());
@@ -958,7 +1131,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             })?;
         }
         for (at, scroll) in self.scrolls.iter().enumerate() {
-            if let Some(thumb) = scroll.thumb() {
+            if let Some(thumb) = scroll.thumb().filter(|thumb| is_in(thumb.grown(1.0))) {
                 let lit = self.lit_bar == Some(at);
                 within(Some(scroll.window), thumb, target, || {
                     scroll.draw(thumb, lit, &canvas)
@@ -970,11 +1143,20 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         {
             tip.draw(shown.area, &canvas)?;
         }
-        let moving = self.tip.as_ref().is_some_and(|tip| tip.is_moving(now))
-            || self.shown.iter().any(|shown| shown.look.is_moving(now))
-            || self.tracks.iter().any(|track| track.at.is_moving(now))
-            || self.scrolls.iter().any(Scroll::is_moving);
-        self.needs_frame.set(moving);
+        self.stale.drawn(part, self.size);
+        // What still moves is out of date by the next frame.
+        if self.tip.as_ref().is_some_and(|tip| tip.is_moving(now)) {
+            self.touch_tip();
+        }
+        for shown in self.shown.iter().filter(|shown| shown.look.is_moving(now)) {
+            self.touch(shown.moving(theme, now));
+        }
+        for track in self.tracks.iter().filter(|track| track.at.is_moving(now)) {
+            self.touch(self.around_track(track));
+        }
+        for scroll in self.scrolls.iter().filter(|scroll| scroll.is_moving()) {
+            self.touch(scroll.window);
+        }
         Ok(())
     }
 
@@ -1107,6 +1289,37 @@ impl<Id> Shown<Id> {
         self.control.id()
     }
 
+    /// With everything that is drawn around it, as far as it can be seen.
+    fn around(&self, theme: &Theme) -> Area {
+        let area = self.area;
+        let more = match &self.control {
+            Control::Button(button) if button.main => reach(&theme.main_shadows),
+            Control::Switch(_) => reach(&theme.knob_shadows),
+            Control::Slider(_) => slider::reach(&self.text, theme),
+            _ => 0.0,
+        };
+        // A press makes it smaller, and then for a moment a bit larger.
+        let larger = SQUEEZE / 2.0 * (area.right - area.left).max(area.bottom - area.top);
+        let around = area.grown(more.max(RING) + larger);
+        match self.window {
+            Some(window) => around.both(window),
+            None => around,
+        }
+    }
+
+    /// The part that looks different in the next frame when the control moves.
+    fn moving(&self, theme: &Theme, now: Instant) -> Area {
+        let around = self.around(theme);
+        match &self.control {
+            // It is wide, and most of the time only its knob gets larger.
+            Control::Slider(_) if !self.look.on.is_moving(now) => {
+                let knob = slider::knob(self.area, self.look.on.value(now));
+                knob.grown(slider::reach(&self.text, theme)).both(around)
+            }
+            _ => around,
+        }
+    }
+
     fn is_at(&self, mouse: (f32, f32)) -> bool {
         self.area.contains(mouse) && self.window.is_none_or(|window| window.contains(mouse))
     }
@@ -1128,33 +1341,15 @@ impl<Id> Shown<Id> {
             Control::Progress(_) => (slider::SMALLEST, progress::HEIGHT),
             Control::Field(field) => {
                 let more = f32::from(field.kind.lines - 1);
-                let line = self.measure_text(room, true).1;
+                let line = self.text.measure(room, true).1;
                 (slider::SMALLEST, theme.button_height + more * line)
             }
             Control::Checkbox(_) => {
-                let (width, height) = self.measure_text(room - checkbox::TEXT, false);
+                let (width, height) = self.text.measure(room - checkbox::TEXT, false);
                 (width + checkbox::TEXT, height.max(checkbox::HEIGHT))
             }
-            Control::Label(label) => self.measure_text(room, label.one_line),
+            Control::Label(label) => self.text.measure(room, label.one_line),
         }
-    }
-
-    fn measure_text(&mut self, room: f32, one_line: bool) -> (f32, f32) {
-        let least = if one_line {
-            0.0
-        } else {
-            // SAFETY: it only asks.
-            let word = unsafe {
-                self.text
-                    .as_interface::<IDWriteTextLayout>()
-                    .DetermineMinWidth()
-            };
-            word.expect("DirectWrite measures a text").min(LONG_WORD)
-        };
-        self.text
-            .set_max_size(room.clamp(least, ONE_LINE), ONE_LINE);
-        let size = self.text.metrics();
-        (size.width.max(least).ceil(), size.height.ceil())
     }
 
     fn draw_label(&self, label: &Label, target: &ID2D1DCRenderTarget, theme: &Theme) -> Result<()> {
@@ -1236,47 +1431,73 @@ impl<Id> Shown<Id> {
     }
 }
 
-fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> TextLayout {
-    let (text, size, weight, one_line) = match control {
-        Control::Button(button) => {
-            let weight = if button.main { 600 } else { 500 };
-            (button.text.as_str(), theme.font_size, weight, true)
-        }
-        Control::Choice(choice) => (choice.text.as_str(), theme.font_size, 500, true),
-        Control::Slider(slider) => (slider.text.as_str(), theme.font_size, 600, true),
-        Control::Switch(_) | Control::Progress(_) | Control::Field(_) => {
-            ("", theme.font_size, 400, true)
-        }
-        Control::Checkbox(checkbox) => (checkbox.text.as_str(), theme.font_size, 400, false),
-        Control::Label(label) => {
-            let (size, weight) = if label.title {
-                (theme.title_size, 650)
-            } else if label.small {
-                (theme.small_size, 400)
-            } else {
-                (theme.font_size, 400)
-            };
-            (label.text.as_str(), size, weight, label.one_line)
-        }
+/// All that decides how a text is laid out, next to the font.
+#[derive(PartialEq)]
+struct Writing<'a> {
+    text: &'a str,
+    size: f32,
+    weight: u16,
+    one_line: bool,
+    /// How far apart the lines are.
+    spacing: LineSpacing,
+}
+
+fn writing<'a, Id>(control: &'a Control<Id>, theme: &Theme) -> Writing<'a> {
+    let ordinary = |text, weight| Writing {
+        text,
+        size: theme.font_size,
+        weight,
+        one_line: true,
+        spacing: LineSpacing::Default,
     };
-    let mut format = TextFormat::new(&theme.font, size).with_weight(FontWeight(weight));
-    if let Control::Label(Label {
-        title: false,
-        small: false,
-        ..
-    })
-    | Control::Checkbox(_) = control
-    {
-        format = format.with_line_spacing(LineSpacing::Proportional(LINES));
+    let lines = LineSpacing::Proportional(LINES);
+    match control {
+        Control::Button(button) => ordinary(&button.text, if button.main { 600 } else { 500 }),
+        Control::Choice(choice) => ordinary(&choice.text, 500),
+        Control::Slider(slider) => ordinary(&slider.text, 600),
+        Control::Switch(_) | Control::Progress(_) | Control::Field(_) => ordinary("", 400),
+        Control::Checkbox(checkbox) => Writing {
+            one_line: false,
+            spacing: lines,
+            ..ordinary(&checkbox.text, 400)
+        },
+        Control::Label(label) => {
+            let (size, weight, spacing) = if label.title {
+                (theme.title_size, 650, LineSpacing::Default)
+            } else if label.small {
+                (theme.small_size, 400, LineSpacing::Default)
+            } else {
+                (theme.font_size, 400, lines)
+            };
+            Writing {
+                text: &label.text,
+                size,
+                weight,
+                one_line: label.one_line,
+                spacing,
+            }
+        }
     }
-    if one_line {
-        format = format
+}
+
+fn lay_out<Id>(control: &Control<Id>, theme: &Theme) -> Text {
+    let writing = writing(control, theme);
+    let format = TextFormat::new(&theme.font, writing.size)
+        .with_weight(FontWeight(writing.weight))
+        .with_line_spacing(writing.spacing);
+    if writing.one_line {
+        let format = format
             .with_word_wrapping(WordWrapping::NoWrap)
             .with_trimming(Trimming::Character);
-        let text: Vec<_> = text.lines().collect();
-        return TextLayout::new(&text.join(" "), &format, ONE_LINE, ONE_LINE);
+        let text: Vec<_> = writing.text.lines().collect();
+        return Text::new(TextLayout::new(
+            &text.join(" "),
+            &format,
+            ONE_LINE,
+            ONE_LINE,
+        ));
     }
-    TextLayout::new(text, &format, ONE_LINE, ONE_LINE)
+    Text::new(TextLayout::new(writing.text, &format, ONE_LINE, ONE_LINE))
 }
 
 /// Draws something at `area` that can only be seen in `window`.

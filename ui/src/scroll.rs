@@ -173,6 +173,15 @@ impl<Id> Scroll<Id> {
         self.window.contains((x, y)) && x >= self.area.right - BAR && self.track().is_some()
     }
 
+    /// Where its bar is.
+    pub(crate) fn bar(&self) -> Area {
+        let bar = Area {
+            left: self.area.right - BAR,
+            ..self.area
+        };
+        bar.both(self.window)
+    }
+
     /// The mouse went down on the bar. Next to the thumb it goes on by a page. Returns how far below the top of the
     /// thumb the mouse has it.
     pub(crate) fn take(&mut self, y: f32, now: Instant) -> Option<f32> {

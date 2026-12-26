@@ -1,7 +1,7 @@
 /// A text that only tells something.
 ///
 /// It goes on in the next line when there is too little room.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     pub(crate) text: String,
     pub(crate) title: bool,

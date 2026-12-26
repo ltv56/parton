@@ -7,7 +7,7 @@ use crate::ui::{Canvas, Look, draw_border};
 pub(crate) const HEIGHT: f32 = 6.0;
 
 /// A line that fills up while something is going on.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Progress {
     pub(crate) name: String,
     part: f32,

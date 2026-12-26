@@ -32,6 +32,7 @@ pub struct Picker<Id> {
 }
 
 /// One of them.
+#[derive(PartialEq)]
 pub(crate) struct Choice<Id> {
     pub(crate) id: Id,
     pub(crate) text: String,
