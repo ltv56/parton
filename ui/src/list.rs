@@ -1,6 +1,5 @@
 use std::ops::Range;
 
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::core::Result;
 
@@ -82,23 +81,21 @@ impl<Id> Choosing<Id> {
         Some(to.min(last))
     }
 
-    /// `hot` is the row under the mouse.
+    /// `hot` is the row under the mouse, and `seen` what can be seen of the list.
     pub(crate) fn draw(
         &self,
-        area: Area,
+        (area, seen): (Area, Area),
         hot: Option<usize>,
         focused: bool,
         canvas: &Canvas,
     ) -> Result<()> {
         let Canvas { target, theme, .. } = *canvas;
-        let shape = |row| {
-            let rect: D2D_RECT_F = sharp(self.row(area, row), target);
-            D2D1_ROUNDED_RECT {
-                rect,
-                radiusX: theme.button_radius,
-                radiusY: theme.button_radius,
-            }
+        let round = |area| D2D1_ROUNDED_RECT {
+            rect: sharp(area, target),
+            radiusX: theme.button_radius,
+            radiusY: theme.button_radius,
         };
+        let shape = |row| round(self.row(area, row));
         // SAFETY: the shapes and the colours outlive the calls, and the frame is open.
         unsafe {
             let brush = target.CreateSolidColorBrush(&theme.row_hover.d2d(), None)?;
@@ -106,6 +103,9 @@ impl<Id> Choosing<Id> {
                 target.FillRoundedRectangle(&shape(hot), &brush);
             }
             let Some(chosen) = self.chosen.map(shape) else {
+                if focused {
+                    draw_focus(&grown(&round(seen), -FOCUS_IN), theme, &brush, target);
+                }
                 return Ok(());
             };
             brush.SetColor(&theme.row_chosen.d2d());

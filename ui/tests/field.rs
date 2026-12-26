@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetClientRect,
     GetParent, IsWindow, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
     RegisterClassW, SW_SHOW, SendMessageW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_CHAR,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WNDCLASSW, WS_POPUP,
+    WM_GETFONT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WNDCLASSW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -766,4 +766,35 @@ fn at_its_end_the_wheel_is_for_what_is_around_it() {
     app.ui.show(Field::new(1, "Ghi chú"), Instant::now());
     app.run();
     assert_eq!(wheel(app.edits()[0], 120), 1);
+}
+
+#[test]
+fn it_keeps_its_font_with_more_lines() {
+    let mut app = App::new();
+    let font = |edit| unsafe { SendMessageW(edit, WM_GETFONT, None, None) }.0;
+    let one = font(app.edits()[0]);
+    assert_ne!(one, 0);
+    for lines in [4, 1] {
+        app.ui
+            .show(Field::new(1, "Ghi chú").lines(lines), Instant::now());
+        app.run();
+        assert_eq!(font(app.edits()[0]), one, "{lines}");
+    }
+}
+
+/// The documentation of Windows promises dots only for one line.
+#[test]
+fn a_password_has_one_line() {
+    let mut app = App::new();
+    let several = |field: Field<u32>| field.password().lines(3);
+    let later = |field: Field<u32>| field.lines(3).password();
+    let one = app.ui.area(&1).unwrap();
+    for change in [several, later] {
+        let field = change(Field::new(1, "Mật khẩu"));
+        let column = Group::column().padding(20.0).with(field);
+        app.ui.show(column, Instant::now());
+        app.run();
+        let area = app.ui.area(&1).unwrap();
+        assert_eq!(area.bottom - area.top, one.bottom - one.top);
+    }
 }

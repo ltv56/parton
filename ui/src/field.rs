@@ -59,13 +59,16 @@ impl<Id> Field<Id> {
     /// the user look at it for a moment, leave it out for that long.
     pub fn password(mut self) -> Self {
         self.kind.password = true;
+        self.kind.lines = 1;
         self
     }
 
     /// With more than one, long lines wrap, Enter starts a new one, and Ctrl+Enter is what Enter is in the others.
-    /// So many are seen at once, and the text can have more: then it scrolls.
+    /// So many are seen at once, and the text can have more: then it scrolls. A password always has one line.
     pub fn lines(mut self, lines: u16) -> Self {
-        self.kind.lines = lines.max(1);
+        if !self.kind.password {
+            self.kind.lines = lines.max(1);
+        }
         self
     }
 

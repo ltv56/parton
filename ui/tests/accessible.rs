@@ -46,6 +46,8 @@ const HIDE: u32 = WM_APP + 6;
 const LIST: u32 = WM_APP + 7;
 const CHOOSE: u32 = WM_APP + 8;
 const TWINS: u32 = WM_APP + 9;
+const TWO_LISTS: u32 = WM_APP + 11;
+const HIGH: u32 = WM_APP + 10;
 
 struct App {
     ui: Ui<&'static str>,
@@ -180,6 +182,32 @@ unsafe extern "system" fn wnd_proc(
                 let row = Group::row()
                     .with(Button::new("save", "One"))
                     .with(Button::new("save", "Two"));
+                app.ui.show(row, app.now);
+            });
+        }
+        HIGH => {
+            with_app(|app| {
+                app.ui.set_size((300.0, 100.0), app.now);
+                let row = |at: usize| {
+                    let button = |part: &str| {
+                        let text = format!("{part} {at}");
+                        Button::new(text.clone().leak() as &str, text)
+                    };
+                    Group::column().with(button("Upper")).with(button("Lower"))
+                };
+                let list = app.ui.list("high", 3, 30.0, row);
+                app.ui.show(list.chosen("High", Some(0)), app.now);
+            });
+        }
+        TWO_LISTS => {
+            with_app(|app| {
+                app.ui.set_size((300.0, 100.0), app.now);
+                let list = |app: &App| {
+                    let row = |at: usize| Label::new(format!("Row {at}"));
+                    let list = app.ui.list("twin", 20, 40.0, row);
+                    list.chosen("Twin", None)
+                };
+                let row = Group::row().with(list(app)).with(list(app));
                 app.ui.show(row, app.now);
             });
         }
@@ -558,6 +586,21 @@ fn a_screen_reader_goes_through_what_scrolls() {
 
 /// A mistake of the app, but a screen reader should not end it.
 #[test]
+fn two_that_scroll_with_the_same_id_do_not_crash() {
+    let (window, client) = (Window::new(), automation());
+    assert_eq!(controls(&client, &window).len(), 2);
+    for _ in 0..3 {
+        window.post(TWO_LISTS);
+        let lists = || {
+            let all = controls(&client, &window).into_iter();
+            all.filter(|(name, _)| name == "Twin").count()
+        };
+        assert!(soon(|| lists() == 2));
+    }
+}
+
+/// The same for buttons.
+#[test]
 fn two_with_the_same_id_do_not_crash() {
     let (window, client) = (Window::new(), automation());
     let names = || {
@@ -681,4 +724,23 @@ fn a_screen_reader_knows_where_the_buttons_are() {
     let at = |place: f64, units: f64| (place + units * scale).round() as i32;
     assert_eq!((area.left, area.top), (at(100.0, 20.0), at(200.0, 20.0)));
     assert_eq!(area.bottom, at(200.0, 56.0));
+}
+
+#[test]
+fn a_row_has_all_that_is_in_it() {
+    let (window, client) = (Window::new(), automation());
+    assert_eq!(controls(&client, &window).len(), 2);
+    window.post(HIGH);
+    let rows = || {
+        let mut all = controls(&client, &window).into_iter();
+        let list = all.find(|(name, _)| name == "High").map(|(_, list)| list);
+        let rows = list.map(|list| inside(&client, &list)).unwrap_or_default();
+        rows.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+    };
+    let all = ["Upper 0, Lower 0", "Upper 1, Lower 1", "Upper 2, Lower 2"];
+    assert!(
+        soon(|| all.iter().all(|row| rows().iter().any(|name| name == row))),
+        "{:?}",
+        rows()
+    );
 }

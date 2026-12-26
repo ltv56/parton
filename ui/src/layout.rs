@@ -24,8 +24,8 @@ enum What<Id> {
     Control(Control<Id>),
     Picker(Picker<Id>),
     Group(Group<Id>),
-    /// As high as this, with something in its middle.
-    Slot(f32, Option<Box<Item<Id>>>),
+    /// As high as this. A row has its number, and something in its middle.
+    Slot(f32, Option<(usize, Box<Item<Id>>)>),
 }
 
 #[derive(PartialEq)]
@@ -67,6 +67,8 @@ enum Kind {
     Control(usize),
     /// The control behind the rows of a list.
     Rows,
+    /// All that is in this row of a list.
+    Row(usize),
     Card,
     Track,
     Scroll,
@@ -97,6 +99,8 @@ pub(crate) struct Place {
     pub(crate) area: Area,
     /// The one that it scrolls with.
     pub(crate) inside: Option<usize>,
+    /// When that is a list, the row that it is in. It can be higher than the row, so its place does not tell.
+    pub(crate) row: Option<usize>,
 }
 
 impl Area {
@@ -254,7 +258,7 @@ impl<Id: Clone> From<List<Id>> for Item<Id> {
         let height = rows.height;
         let space = |rows: usize| Item(What::Slot(rows as f32 * height, None));
         let (above, below) = (rows.there.start, rows.count - rows.there.end);
-        let slot = |item| Item(What::Slot(height, Some(Box::new(item))));
+        let slot = |(row, item)| Item(What::Slot(height, Some((row, Box::new(item)))));
         let choosing = choice.map(|(name, chosen)| Choosing {
             id: id.clone(),
             name,
@@ -265,7 +269,7 @@ impl<Id: Clone> From<List<Id>> for Item<Id> {
         let choosing = choosing.map(|rows| Item(What::Control(Control::Rows(rows))));
         group.items.extend(choosing);
         group.items.push(space(above));
-        group.items.extend(items.into_iter().map(slot));
+        group.items.extend(rows.there.clone().zip(items).map(slot));
         group.items.push(space(below));
         group.rows = Some(rows);
         group.into()
@@ -374,7 +378,7 @@ impl Layout {
             .compute_layout_with_measure(self.window, space, measure);
         done.expect(OURS);
         let mut places = Places::default();
-        self.collect(self.window, (0.0, 0.0), None, &mut places);
+        self.collect(self.window, (0.0, 0.0), (None, None), &mut places);
         places
     }
 
@@ -392,7 +396,7 @@ impl Layout {
         &self,
         node: NodeId,
         (left, top): (f32, f32),
-        mut inside: Option<usize>,
+        (mut inside, mut row): (Option<usize>, Option<usize>),
         places: &mut Places,
     ) {
         let layout = self.tree.layout(node).expect(OURS);
@@ -403,7 +407,7 @@ impl Layout {
             right: left + layout.size.width,
             bottom: top + layout.size.height,
         };
-        let place = Place { area, inside };
+        let place = Place { area, inside, row };
         match self.tree.get_node_context(node) {
             Some(Kind::Control(_)) => places.controls.push(place),
             Some(Kind::Rows) => {
@@ -414,20 +418,21 @@ impl Layout {
                     right: scroll.right - scroll::BAR,
                     ..area
                 };
-                places.controls.push(Place { area, inside });
+                places.controls.push(Place { area, ..place });
             }
+            Some(Kind::Row(at)) => row = Some(*at),
             Some(Kind::Card) => places.cards.push(place),
             Some(Kind::Track) => places.tracks.push(place),
             Some(Kind::Scroll) => {
                 let all = self.tree.child_at_index(node, 0).expect(OURS);
                 let height = self.tree.layout(all).expect(OURS).size.height;
-                inside = Some(places.scrolls.len());
+                (inside, row) = (Some(places.scrolls.len()), None);
                 places.scrolls.push((place, height));
             }
             None => {}
         }
         for child in self.tree.children(node).expect(OURS) {
-            self.collect(child, (left, top), inside, places);
+            self.collect(child, (left, top), (inside, row), places);
         }
     }
 }
@@ -555,8 +560,10 @@ fn node<Id: PartialEq>(
                 flex_shrink: 0.0,
                 ..Default::default()
             };
-            let item = item.map(|item| node(tree, *item, true, found));
-            tree.new_with_children(style, item.as_slice())
+            let row = item.as_ref().map(|(row, _)| Kind::Row(*row));
+            let item = item.map(|(_, item)| node(tree, *item, true, found));
+            let made = tree.new_with_children(style, item.as_slice()).expect(OURS);
+            tree.set_node_context(made, row).map(|()| made)
         }
         What::Group(group) => {
             let (mut style, sides) = (group.style(), group.sides());

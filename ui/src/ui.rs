@@ -342,6 +342,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         for (old, new) in pairs().filter(|(old, new)| old.control != new.control) {
             if let (Control::Rows(before), Control::Rows(after)) = (&old.control, &new.control)
                 && before.rows == after.rows
+                // without one the focus is around all of it
+                && before.chosen.is_some() == after.chosen.is_some()
             {
                 for row in [before.chosen, after.chosen].into_iter().flatten() {
                     self.touch_row(new, row);
@@ -434,10 +436,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         });
         self.shown = shown.collect();
         self.tracks = content.tracks;
-        let scrolls = content.scrolls.into_iter();
-        let scrolls =
-            scrolls.map(|(id, rows)| Scroll::new(id, rows, &self.scrolls, &mut self.next));
-        self.scrolls = scrolls.collect();
+        let mut scrolls = Vec::new();
+        for (id, rows) in content.scrolls {
+            let scroll = Scroll::new(id, rows, &self.scrolls, &scrolls, &mut self.next);
+            scrolls.push(scroll);
+        }
+        self.scrolls = scrolls;
         for track in &mut self.tracks {
             // It is the one from before when it has the same first choice.
             let old = tracks.iter().find(|old| {
@@ -467,7 +471,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         });
         self.focus = self.focus.take().filter(|id| self.has(id));
         self.focus = self.focus.take().or(list.filter(|id| self.has(id)));
-        self.wanted_row = self.wanted_row.take().filter(|(id, _)| self.has(id));
+        self.wanted_row = self.wanted_row.take().filter(|(id, row)| {
+            let list = self.rows(id);
+            list.is_some_and(|list| *row < list.rows.count)
+        });
         self.wanted = self.wanted.take().filter(|(id, _)| self.has(id));
         self.arrange(now);
         self.touch_changes(&before, &tracks, &frames);
@@ -578,6 +585,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let Place {
             mut area,
             mut inside,
+            ..
         } = shown.home;
         if let (Control::Rows(rows), Some(row)) = (&shown.control, row) {
             area = rows.row(area, row);
@@ -637,7 +645,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     /// For `WM_LBUTTONUP`. Returns the control that was clicked: the mouse went down and came up on it. For a
-    /// slider it means that the user let go of it, wherever that was.
+    /// slider it means that the user let go of it, wherever that was. Ask for [`new_value`](Self::new_value) before you
+    /// save it: the mouse may have moved it just now.
     pub fn mouse_up(&mut self, at: (f32, f32), now: Instant) -> Option<Id> {
         self.mouse = Some(at);
         self.slide();
@@ -702,7 +711,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     fn with_tip(&self) -> Option<&Shown<Id>> {
         let shown = if self.mouse_last {
             let mouse = self.mouse?;
-            self.shown.iter().find(|shown| shown.is_at(mouse))
+            // what is in a row lies on the list
+            self.shown.iter().rfind(|shown| shown.is_at(mouse))
         } else {
             let focus = self.focus_at().filter(|_| self.focus_shown && self.active);
             focus.map(|at| &self.shown[at])
@@ -942,11 +952,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let list = self.shown[..control].iter().rposition(|shown| {
             shown.home.inside == Some(inside) && matches!(shown.control, Control::Rows(_))
         })?;
-        let middle = (home.area.top + home.area.bottom) / 2.0;
-        let row = self
-            .as_rows(list)?
-            .row_at(self.shown[list].home.area, middle)?;
-        Some((list, row))
+        Some((list, home.row?))
     }
 
     /// The list and the row there. Also when the mouse is on something in that row.
@@ -976,7 +982,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     }
 
     /// For the Enter and the Space key. Returns the button that has the focus. One that is held with the
-    /// mouse is not clicked twice.
+    /// mouse is not clicked twice. For a [`List`] it means the chosen row. Ask for [`new_row`](Self::new_row) first: an
+    /// arrow key may have come just before.
     pub fn press_focused(&mut self, now: Instant) -> Option<Id> {
         self.mouse_last = false;
         self.hide_tip();
@@ -1066,12 +1073,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         &self.tracks
     }
 
-    /// The number and the place of each control, and what it scrolls with.
-    pub(crate) fn outline(
-        &self,
-    ) -> impl Iterator<Item = (usize, &Control<Id>, Area, Option<usize>)> {
+    /// The number and the place of each control, now and while nothing is scrolled.
+    pub(crate) fn outline(&self) -> impl Iterator<Item = (usize, &Control<Id>, Area, Place)> {
         let shown = self.shown.iter();
-        shown.map(|shown| (shown.number, &shown.control, shown.area, shown.home.inside))
+        shown.map(|shown| (shown.number, &shown.control, shown.area, shown.home))
     }
 
     pub(crate) fn scrolls(&self) -> &[Scroll<Id>] {
@@ -1343,7 +1348,11 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 Control::Label(label) => shown.draw_label(label, target, theme),
                 Control::Rows(rows) => {
                     let hot = self.hot.filter(|(list, _)| *list == shown.number);
-                    rows.draw(shown.area, hot.map(|(_, row)| row), focused, &canvas)
+                    let seen = shown
+                        .window
+                        .map_or(shown.area, |window| shown.area.both(window));
+                    let hot = hot.map(|(_, row)| row);
+                    rows.draw((shown.area, seen), hot, focused, &canvas)
                 }
             })?;
         }

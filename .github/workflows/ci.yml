@@ -41,8 +41,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.85 --profile minimal
       - run: cargo +1.85 check --workspace --exclude parton-ui --locked
-      - run: rustup toolchain install 1.87 --profile minimal
-      - run: cargo +1.87 check -p parton-ui --locked
+      - run: rustup toolchain install 1.88 --profile minimal
+      - run: cargo +1.88 check -p parton-ui --locked
 
   test:
     runs-on: windows-latest

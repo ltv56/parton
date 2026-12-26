@@ -10,7 +10,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::layout::Control;
+use crate::layout::{Control, Place};
 use crate::list::Choosing;
 use crate::scroll::Scroll;
 use crate::{Area, Ui};
@@ -164,7 +164,7 @@ fn list_of<Id>(
     list: &Choosing<Id>,
     area: Area,
     scroll: &Scroll<Id>,
-    inner: &[NodeId],
+    inner: &[(NodeId, Place)],
     nodes: &[(NodeId, Node)],
 ) -> (Node, Vec<(NodeId, Node)>) {
     let mut node = Node::new(Role::ListBox);
@@ -175,20 +175,17 @@ fn list_of<Id>(
     for (row, number) in list.rows.there.clone().zip(&scroll.row_numbers) {
         let id = NodeId(*number as u64);
         let place = bounds(list.row(area, row));
-        let is_in = |found: &&(NodeId, Node)| {
-            let middle = found.1.bounds().map(|area| (area.y0 + area.y1) / 2.0);
-            inner.contains(&found.0)
-                && middle.is_some_and(|middle| place.y0 <= middle && middle < place.y1)
-        };
-        let parts: Vec<_> = nodes.iter().filter(is_in).collect();
+        let parts = inner.iter().filter(|(_, place)| place.row == Some(row));
+        let parts: Vec<_> = parts.map(|(id, _)| *id).collect();
         // Its name is all that is written in it.
-        let texts = parts
-            .iter()
-            .filter_map(|(_, part)| part.label().or(part.value()));
+        let texts = parts.iter().filter_map(|id| {
+            let (_, part) = nodes.iter().find(|(found, _)| found == id)?;
+            part.label().or(part.value())
+        });
         let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
         let mut option = Node::new(Role::ListBoxOption);
         option.set_label(texts.join(", "));
-        option.set_children(parts.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        option.set_children(parts);
         option.set_position_in_set(row);
         option.set_selected(list.chosen == Some(row));
         option.add_action(Action::Click);
@@ -208,7 +205,7 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
     let mut window = Node::new(Role::Window);
     window.set_transform(Affine::scale(f64::from(dpi) / 96.0));
     let mut nodes = Vec::new();
-    for (number, control, area, inside) in ui.outline() {
+    for (number, control, area, home) in ui.outline() {
         let mut node = match control {
             Control::Button(button) => {
                 let mut node = Node::new(Role::Button);
@@ -282,7 +279,7 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
         if !control.tip().is_empty() {
             node.set_description(control.tip());
         }
-        if inside.is_some() {
+        if home.inside.is_some() {
             node.add_action(Action::ScrollIntoView);
         }
         node.set_bounds(bounds(area));
@@ -291,7 +288,7 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
     // with what each one scrolls with
     let numbers = ui
         .outline()
-        .map(|(number, .., inside)| (NodeId(number as u64), inside));
+        .map(|(number, .., home)| (NodeId(number as u64), home));
     let mut children: Vec<_> = numbers.collect();
     // from the back, so the places of the others stay the same
     for track in ui.tracks().iter().rev() {
@@ -302,10 +299,10 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             node.set_disabled();
         }
         let id = NodeId(track.number as u64);
-        let Some((_, inside)) = children.get(track.choices.start).copied() else {
+        let Some((_, home)) = children.get(track.choices.start).copied() else {
             continue;
         };
-        let choices = children.splice(track.choices.clone(), [(id, inside)]);
+        let choices = children.splice(track.choices.clone(), [(id, home)]);
         node.set_children(choices.map(|(id, _)| id).collect::<Vec<_>>());
         nodes.push((id, node));
     }
@@ -317,7 +314,7 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
     nodes.retain(|(id, _)| !fields.contains(id));
     // One that is in another comes after it.
     for (at, scroll) in ui.scrolls().iter().enumerate().rev() {
-        let is_in = |(_, inside): &(NodeId, Option<usize>)| *inside == Some(at);
+        let is_in = |(_, home): &(NodeId, Place)| home.inside == Some(at);
         let Some(first) = children.iter().position(is_in) else {
             continue;
         };
@@ -327,18 +324,15 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             .count();
         let list = ui
             .outline()
-            .find_map(|(number, control, area, inside)| match control {
-                Control::Rows(rows) if inside == Some(at) => {
+            .find_map(|(number, control, area, home)| match control {
+                Control::Rows(rows) if home.inside == Some(at) => {
                     Some((NodeId(number as u64), rows, area))
                 }
                 _ => None,
             });
         let id = list.map_or(NodeId(scroll.number as u64), |(id, ..)| id);
-        let inner = children.splice(first..first + count, [(id, scroll.outer())]);
-        let inner: Vec<_> = inner
-            .map(|(id, _)| id)
-            .filter(|inner| *inner != id)
-            .collect();
+        let inner = children.splice(first..first + count, [(id, scroll.home())]);
+        let inner: Vec<_> = inner.filter(|(inner, _)| *inner != id).collect();
         let mut node = match list {
             Some((_, rows, area)) => {
                 let (list, all) = list_of(rows, area, scroll, &inner, &nodes);
@@ -348,7 +342,7 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
             }
             None => {
                 let mut node = Node::new(Role::ScrollView);
-                node.set_children(inner);
+                node.set_children(inner.iter().map(|(id, _)| *id).collect::<Vec<_>>());
                 node
             }
         };
