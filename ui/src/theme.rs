@@ -69,6 +69,9 @@ pub struct Theme {
     pub row_hover: Color,
     /// The edge of the chosen row. See-through for none.
     pub row_edge: Color,
+    /// Behind the list of a [`Menu`](crate::Menu).
+    pub menu: Color,
+    pub menu_shadows: Vec<Shadow>,
     /// A tip, and what is written on it.
     pub tip: Color,
     pub on_tip: Color,
@@ -176,6 +179,8 @@ impl Theme {
             handle: Color::rgb(0xFFFFFF),
             row_chosen: Color::rgb(0x2F62F0).with_alpha(0.15),
             row_hover: Color::rgb(0xD7D6DE),
+            menu: Color::rgb(0xFFFFFF),
+            menu_shadows: under_menu(0.2),
             tip: Color::rgb(0x2B2B31),
             on_tip: Color::rgb(0xF4F3F7),
             pill: Color::rgb(0xFFFFFF),
@@ -217,6 +222,8 @@ impl Theme {
             row_chosen: Color::NONE,
             row_hover: Color::NONE,
             row_edge: system_color(COLOR_HIGHLIGHT),
+            menu: system_color(COLOR_WINDOW),
+            menu_shadows: Vec::new(),
             tip: system_color(COLOR_WINDOW),
             on_tip: system_color(COLOR_WINDOWTEXT),
             knob_shadows: Vec::new(),
@@ -263,6 +270,8 @@ impl Theme {
             row_chosen: Color::rgb(0x5A85F8).with_alpha(0.15),
             row_hover: Color::rgb(0x3A3A41),
             row_edge: Color::NONE,
+            menu: Color::rgb(0x2A2A30),
+            menu_shadows: under_menu(0.45),
             tip: Color::rgb(0x3A3A42),
             on_tip: Color::rgb(0xF4F3F7),
             knob: Color::rgb(0xFFFFFF),
@@ -289,6 +298,16 @@ impl Theme {
             card_radius: 16.0,
         }
     }
+}
+
+/// The first one is only a thin edge, so the list does not melt into what is behind it.
+fn under_menu(alpha: f32) -> Vec<Shadow> {
+    let shadow = |alpha, down, blur| Shadow {
+        color: Color::NONE.with_alpha(alpha),
+        down,
+        blur,
+    };
+    vec![shadow(0.12, 0.0, 2.0), shadow(alpha, 10.0, 32.0)]
 }
 
 /// As if the colour shines on the window.

@@ -277,6 +277,11 @@ impl<Id> Scroll<Id> {
         Ok(())
     }
 
+    /// Without gliding.
+    pub(crate) fn arrive(&mut self) {
+        self.jump(self.to);
+    }
+
     fn jump(&mut self, to: f32) {
         self.to = to;
         self.at = Motion::new(to);

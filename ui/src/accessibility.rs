@@ -12,8 +12,9 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::layout::{Control, Place};
 use crate::list::Choosing;
+use crate::menu::Open;
 use crate::scroll::Scroll;
-use crate::{Area, Ui};
+use crate::{Area, Menu, Ui, menus};
 
 const WINDOW: NodeId = NodeId(0);
 pub(crate) const CLICK: isize = 0;
@@ -122,7 +123,7 @@ impl ActionHandler for Asker {
     fn do_action(&mut self, request: ActionRequest) {
         let which = request.target_node.0 as usize;
         let (which, what) = match (request.action, request.data) {
-            (Action::Click, _) => (which, CLICK),
+            (Action::Click | Action::Expand | Action::Collapse, _) => (which, CLICK),
             (Action::Focus, _) => (which, FOCUS),
             (Action::ScrollIntoView, _) => (which, SHOW),
             (Action::SetValue, Some(ActionData::NumericValue(value))) => {
@@ -201,6 +202,33 @@ fn list_of<Id>(
     (node, rows)
 }
 
+/// The list of an open menu, and what is in it.
+fn choices_of<Id>(menu: &Menu<Id>, open: &Open<Id>) -> Vec<(NodeId, Node)> {
+    let mut list = Node::new(Role::ListBox);
+    list.set_label(menu.name.as_str());
+    list.set_size_of_set(menu.choices.len());
+    if let Some(card) = open.card {
+        list.set_bounds(bounds(card));
+    }
+    let id = |row| NodeId(open.row_number(row) as u64);
+    let rows = 0..menu.choices.len();
+    list.set_children(rows.clone().map(id).collect::<Vec<_>>());
+    let mut nodes = vec![(NodeId(open.number as u64), list)];
+    nodes.extend(rows.map(|row| {
+        let mut option = Node::new(Role::ListBoxOption);
+        option.set_label(menu.choices[row].as_str());
+        option.set_position_in_set(row);
+        option.set_selected(menu.chosen == Some(row));
+        option.add_action(Action::Click);
+        option.add_action(Action::Focus);
+        if let Some(card) = open.card {
+            option.set_bounds(bounds(menus::row(card, row, menu.choices.len())));
+        }
+        (id(row), option)
+    }));
+    nodes
+}
+
 fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
     let mut window = Node::new(Role::Window);
     window.set_transform(Affine::scale(f64::from(dpi) / 96.0));
@@ -250,6 +278,24 @@ fn tree<Id: Clone + PartialEq>(ui: &Ui<Id>, dpi: u32) -> TreeUpdate {
                 node.set_numeric_value(f64::from(progress.part()) * 100.0);
                 node.set_min_numeric_value(0.0);
                 node.set_max_numeric_value(100.0);
+                node
+            }
+            Control::Menu(menu) => {
+                let mut node = Node::new(Role::ComboBox);
+                node.set_label(menu.name.as_str());
+                node.set_value(menu.text());
+                let open = ui.open_menu_of(&menu.id);
+                node.set_expanded(open.is_some());
+                node.add_action(Action::Expand);
+                node.add_action(Action::Collapse);
+                if let Some(open) = open {
+                    let list = NodeId(open.number as u64);
+                    node.set_children([list]);
+                    if let Some(row) = open.row {
+                        node.set_active_descendant(NodeId(open.row_number(row) as u64));
+                    }
+                    nodes.extend(choices_of(menu, open));
+                }
                 node
             }
             // Windows tells about it. It is only here to keep the places of the others.

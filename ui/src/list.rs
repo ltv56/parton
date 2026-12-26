@@ -21,6 +21,8 @@ pub struct List<Id> {
     pub(crate) choice: Option<(String, Option<usize>)>,
     pub(crate) rows: Rows,
     pub(crate) items: Vec<Item<Id>>,
+    /// The room for the scroll bar.
+    pub(crate) bar: f32,
 }
 
 impl<Id> List<Id> {
@@ -34,6 +36,12 @@ impl<Id> List<Id> {
         self.choice = Some((name.into(), row));
         self
     }
+
+    /// For one that is as high as all its rows.
+    pub(crate) fn without_bar(mut self) -> Self {
+        self.bar = 0.0;
+        self
+    }
 }
 
 /// What is behind the rows of a list with a chosen one. It is as high as all rows together.
@@ -43,6 +51,8 @@ pub(crate) struct Choosing<Id> {
     pub(crate) name: String,
     pub(crate) rows: Rows,
     pub(crate) chosen: Option<usize>,
+    /// The room for the scroll bar.
+    pub(crate) bar: f32,
 }
 
 impl<Id> Choosing<Id> {
@@ -170,6 +180,7 @@ mod tests {
                 there: 0..0,
             },
             chosen: None,
+            bar: 0.0,
         };
         let after = |from, key| list(100).after(from, key, 55.0);
         assert_eq!(after(Some(7), Key::Up), Some(6));

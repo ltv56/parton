@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use parton::{FrameTimer, Surface};
 use parton_ui::{
-    Accessibility, Button, Checkbox, Field, FieldEvent, Fields, Group, Key, Label, Picker,
-    Progress, Slider, Switch, Theme, Ui,
+    Accessibility, Button, Checkbox, Field, FieldEvent, Fields, Group, Key, Label, Menu, Menus,
+    Picker, Progress, Slider, Switch, Theme, Ui,
 };
 use windows::Win32::Foundation::{
     HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
@@ -28,8 +28,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VIRTUAL_KEY, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
+    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -37,11 +37,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
     PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_SHOWDEFAULT, SWP_NOACTIVATE, SWP_NOZORDER,
     SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETFOCUS,
     WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{BOOL, Result, w};
+
+const LANGUAGES: [&str; 6] = [
+    "English",
+    "Tiếng Việt",
+    "日本語",
+    "中文（简体）",
+    "한국어",
+    "Français",
+];
 
 /// A screen reader wants to use a control.
 const ASKED: u32 = WM_APP;
@@ -53,6 +62,7 @@ enum Id {
     States,
     Page,
     Name,
+    Language,
     System,
     Light,
     Dark,
@@ -84,7 +94,10 @@ struct App {
     ui: Ui<Id>,
     accessibility: Accessibility,
     fields: Fields<Id>,
+    menus: Menus<Id>,
     page: Id,
+    /// One of `LANGUAGES`.
+    language: usize,
     /// System, Light or Dark.
     look: Id,
     remind: bool,
@@ -111,6 +124,8 @@ impl App {
             ui: Ui::new(theme()),
             accessibility: Accessibility::new(hwnd.0, ASKED),
             fields: Fields::new(hwnd.0),
+            menus: Menus::new(hwnd.0),
+            language: 1,
             page: Id::Settings,
             look: Id::System,
             remind: true,
@@ -155,10 +170,13 @@ impl App {
     }
 
     fn settings(&self) -> Group<Id> {
+        let language = Menu::new(Id::Language, "Language", Some(self.language));
+        let language = LANGUAGES.into_iter().fold(language, Menu::choice);
         let you = Group::column()
             .card()
             .gap(14.0)
             .with(row("Display name").with(Field::new(Id::Name, "Display name")))
+            .with(row("Language").with(language))
             .with(
                 row("Theme").with(
                     Picker::new("Theme", self.look)
@@ -416,9 +434,14 @@ fn take_new(hwnd: HWND) {
         });
         follow_theme(hwnd);
     }
-    if let Some((_, row)) = with_app(|app| app.ui.new_row()).flatten() {
+    if let Some((id, row)) = with_app(|app| app.ui.new_row()).flatten() {
         with_app(|app| {
-            app.task = Some(row);
+            if id == Id::Language {
+                app.language = row;
+                app.changed = true;
+            } else {
+                app.task = Some(row);
+            }
             app.show();
         });
     }
@@ -486,6 +509,9 @@ fn key(hwnd: HWND, key: VIRTUAL_KEY, repeated: bool) -> bool {
             if let Some(id) = with_app(|app| app.ui.key(key)).flatten() {
                 clicked(hwnd, id);
             }
+        }
+        VK_ESCAPE => {
+            return with_app(|app| app.ui.escape(Instant::now())) == Some(true);
         }
         _ => return false,
     }
@@ -582,6 +608,11 @@ unsafe extern "system" fn wnd_proc(
                 return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
             }
         }
+        WM_CHAR => {
+            if let Some(letter) = char::from_u32(wparam.0 as u32) {
+                with_app(|app| app.ui.letter(letter, Instant::now()));
+            }
+        }
         WM_SETFOCUS | WM_KILLFOCUS => {
             with_app(|app| app.ui.set_active(msg == WM_SETFOCUS));
         }
@@ -619,6 +650,10 @@ fn run(hwnd: HWND) -> Result<()> {
     let mut frame = None;
     loop {
         // Here and not after every message: a mouse sends many of them while it moves the slider.
+        let changes = with_app(|app| app.menus.update(&mut app.ui, Instant::now())).flatten();
+        if let Some(changes) = changes {
+            changes.apply()?;
+        }
         take_new(hwnd);
         place_fields();
         while let Some((id, event)) = with_app(|app| app.fields.event()).flatten() {
@@ -647,7 +682,7 @@ fn run(hwnd: HWND) -> Result<()> {
         let wait = wait.flatten();
         // rounded up, or it would ask a few times just before
         let wait = wait.map_or(u32::MAX, |wait| wait.as_millis() as u32 + 1);
-        let wanted = with_app(|app| app.ui.needs_frame()) == Some(true);
+        let wanted = with_app(|app| app.ui.needs_frame() || app.menus.needs_frame()) == Some(true);
         if seen && wanted && frame.is_none() {
             frame = Some(HANDLE(timer.next_frame()?));
         }
@@ -703,7 +738,7 @@ fn main() -> Result<()> {
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             (496.0 * scale) as i32,
-            (651.0 * scale) as i32,
+            (701.0 * scale) as i32,
             None,
             None,
             Some(instance),

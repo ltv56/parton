@@ -16,15 +16,16 @@ use windows_text::{FontWeight, LineSpacing, TextFormat, TextLayout, Trimming, Wo
 use crate::accessibility::{CLICK, FOCUS, MOVE, SHOW};
 use crate::layout::{Control, Layout, Place};
 use crate::list::{Choosing, Rows};
+use crate::menu::{self, Menu, Open};
 use crate::picker::{self, Choice, Track};
-use crate::scroll::Scroll;
+use crate::scroll::{self, Scroll};
 use crate::shadow::{Shadows, reach, scale};
 use crate::stale::Stale;
 use crate::text::{ONE_LINE, Text};
 use crate::tip::Tip;
 use crate::{
-    Area, Button, Checkbox, Field, Item, Label, List, Shadow, Slider, Switch, Theme, checkbox,
-    field, progress, slider, switch,
+    Area, Checkbox, Field, Item, Label, List, Shadow, Slider, Switch, Theme, checkbox, field,
+    progress, slider, switch,
 };
 
 const SIDE: f32 = 15.0;
@@ -88,6 +89,7 @@ pub struct Ui<Id> {
     /// The row under the mouse, and the number of its list.
     hot: Option<(usize, usize)>,
     tip: Option<Tip>,
+    menu: Option<Open<Id>>,
     /// The user did something with the mouse last, and not with the keyboard.
     mouse_last: bool,
     /// Where the keyboard is.
@@ -230,6 +232,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             wanted_row: None,
             hot: None,
             tip: None,
+            menu: None,
             mouse_last: true,
             focus: None,
             focus_shown: false,
@@ -255,6 +258,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         for shown in &mut self.shown {
             shown.text = lay_out(&shown.control, &theme);
         }
+        self.close_menu(now);
         self.theme = theme;
         // it has the old font
         self.tip = None;
@@ -268,6 +272,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// `WM_DPICHANGED`, and before the first frame.
     pub fn set_size(&mut self, size: (f32, f32), now: Instant) {
         if self.size != size {
+            self.close_menu(now);
             self.size = size;
             self.place(now);
         }
@@ -472,9 +477,24 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.focus = self.focus.take().filter(|id| self.has(id));
         self.focus = self.focus.take().or(list.filter(|id| self.has(id)));
         self.wanted_row = self.wanted_row.take().filter(|(id, row)| {
-            let list = self.rows(id);
-            list.is_some_and(|list| *row < list.rows.count)
+            let count = match self.find(id).map(|shown| &shown.control) {
+                Some(Control::Rows(rows)) => rows.rows.count,
+                Some(Control::Menu(menu)) => menu.choices.len(),
+                _ => 0,
+            };
+            *row < count
         });
+        if let Some(open) = &mut self.menu {
+            let shown = self.shown.iter().find(|shown| shown.id() == Some(&open.id));
+            let count = match shown.map(|shown| &shown.control) {
+                Some(Control::Menu(menu)) if menu.enabled => menu.choices.len(),
+                _ => 0,
+            };
+            open.row = open.row.filter(|row| *row < count);
+            if count == 0 {
+                self.close_menu(now);
+            }
+        }
         self.wanted = self.wanted.take().filter(|(id, _)| self.has(id));
         self.arrange(now);
         self.touch_changes(&before, &tracks, &frames);
@@ -512,6 +532,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             choice: None,
             rows,
             items,
+            bar: scroll::BAR,
         }
     }
 
@@ -551,7 +572,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// For `WM_MOUSEWHEEL`, with the upper half of its `wparam`. Windows tells the place on the screen, so take it
     /// through `ScreenToClient` first. True when there is something to scroll. It takes a moment to get there: call [`tick`](Self::tick) before each frame.
     pub fn mouse_wheel(&mut self, at: (f32, f32), turned: i16, now: Instant) -> bool {
-        if self.held.is_some() || self.bar.is_some() {
+        if self.held.is_some() || self.bar.is_some() || self.menu.is_some() {
             return false;
         }
         // the innermost one first, and at its end the one around it
@@ -620,6 +641,10 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.mouse = Some(at);
         self.mouse_last = true;
         self.hide_tip();
+        if self.close_menu(now) {
+            // that was all it was for
+            return false;
+        }
         if let Some(bar) = self.bar_under_mouse() {
             let scroll = &mut self.scrolls[bar];
             self.bar = scroll.take(at.1, now).map(|grip| (scroll.id.clone(), grip));
@@ -660,7 +685,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         let clicked = clicked.cloned();
         self.held = None;
         self.follow_mouse(now);
-        clicked
+        clicked.filter(|id| !self.open_menu(id, now))
     }
 
     /// For `WM_CAPTURECHANGED`: something else took the mouse, so nothing gets clicked. Call it after
@@ -738,8 +763,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.wanted.take()
     }
 
-    /// The row that the user chose in a [`List`] with [`chosen`](List::chosen), and the `id` of that list. Ask when
-    /// you ask for [`new_value`](Self::new_value), and call [`show`](Self::show) with it.
+    /// The row that the user chose in a [`List`] with [`chosen`](List::chosen) or in a [`Menu`], and the `id` of that
+    /// one. Ask when you ask for [`new_value`](Self::new_value), and call [`show`](Self::show) with it.
     pub fn new_row(&mut self) -> Option<(Id, usize)> {
         self.wanted_row.take()
     }
@@ -748,6 +773,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// is only there while keys go to this window.
     pub fn set_active(&mut self, active: bool) {
         if self.active != active {
+            self.close_menu(Instant::now());
             self.active = active;
             self.touch_focus();
         }
@@ -757,6 +783,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     /// [`show`](Self::show), and from the last one to the first.
     pub fn focus_next(&mut self, back: bool) {
         self.mouse_last = false;
+        self.close_menu(Instant::now());
         // A picker counts as one, the arrow keys go through its choices.
         let is_stop = |at: &usize| match self.track_of(*at) {
             Some(track) => *at == track.choices.start + track.chosen.unwrap_or(0),
@@ -797,11 +824,23 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn key(&mut self, key: Key) -> Option<Id> {
         self.mouse_last = false;
         self.hide_tip();
+        if let Some((menu, _, row)) = self.menu() {
+            if let Some(row) = menu.after(row, key) {
+                self.point_to(Some(row));
+            }
+            return None;
+        }
         let Some(at) = self.focus_at() else {
             self.scroll_with(key, None);
             return None;
         };
         let shown = &self.shown[at];
+        if let (Control::Menu(menu), Key::Up | Key::Down) = (&shown.control, key) {
+            let id = menu.id.clone();
+            self.set_focus(Some(id.clone()), true);
+            self.open_menu(&id, Instant::now());
+            return None;
+        }
         if let Some(slider) = shown.control.as_slider() {
             if slider.enabled && self.held.is_none() {
                 // Keys can come faster than the app asks.
@@ -987,6 +1026,13 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub fn press_focused(&mut self, now: Instant) -> Option<Id> {
         self.mouse_last = false;
         self.hide_tip();
+        if let Some(open) = &self.menu {
+            match open.row {
+                Some(row) => self.choose(row, now),
+                None => self.close_menu(now),
+            };
+            return None;
+        }
         let id = self.focus.clone().filter(|_| self.held.is_none())?;
         let control = &self.find(&id)?.control;
         let is_field = matches!(control, Control::Field(_));
@@ -1000,7 +1046,159 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             shown.look.press.kick(TAP, PRESS, now);
         }
         self.touch_focus();
-        Some(id)
+        Some(id).filter(|id| !self.open_menu(id, now))
+    }
+
+    /// For the Escape key. Closes the [`Menu`] that is open. False when there is none, so the key is for the app.
+    pub fn escape(&mut self, now: Instant) -> bool {
+        self.close_menu(now)
+    }
+
+    /// For `WM_CHAR`. On a [`Menu`] it goes to the choice that begins with what the user writes, and opens it. False
+    /// when the letter is for the app.
+    pub fn letter(&mut self, letter: char, now: Instant) -> bool {
+        // these come from keys that did something already
+        if letter.is_control() || letter == ' ' {
+            return false;
+        }
+        if self.menu.is_none() {
+            let Some(id) = self.focus.clone().filter(|_| self.held.is_none()) else {
+                return false;
+            };
+            let enabled = self
+                .find(&id)
+                .is_some_and(|shown| shown.control.is_enabled());
+            if !enabled || !self.open_menu(&id, now) {
+                return false;
+            }
+        }
+        let Some(mut open) = self.menu.take() else {
+            // it has no choices
+            return true;
+        };
+        if let Some(Control::Menu(menu)) = self.find(&open.id).map(|shown| &shown.control) {
+            open.write(letter, &menu.choices, now);
+        }
+        self.menu = Some(open);
+        self.mouse_last = false;
+        self.version += 1;
+        true
+    }
+
+    /// The menu that is open, where its button is, and the row that the mouse or the keyboard is on.
+    pub(crate) fn menu(&self) -> Option<(&Menu<Id>, Area, Option<usize>)> {
+        let open = self.menu.as_ref()?;
+        let shown = self.find(&open.id)?;
+        match &shown.control {
+            Control::Menu(menu) => Some((menu, shown.area, open.row)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn open_menu_of(&self, id: &Id) -> Option<&Open<Id>> {
+        self.menu.as_ref().filter(|open| open.id == *id)
+    }
+
+    /// The list of the open menu is here now.
+    pub(crate) fn menu_at(&mut self, card: Option<Area>) {
+        if let Some(open) = &mut self.menu
+            && open.card != card
+        {
+            open.card = card;
+            self.version += 1;
+        }
+    }
+
+    /// False when it is no menu.
+    fn open_menu(&mut self, id: &Id, now: Instant) -> bool {
+        let Some(Control::Menu(menu)) = self.find(id).map(|shown| &shown.control) else {
+            return false;
+        };
+        if !menu.choices.is_empty() {
+            let count = menu.choices.len();
+            let row = menu.chosen.filter(|row| *row < count);
+            let id = id.clone();
+            self.turn_arrow(&id, 1.0, now);
+            let number = self.next;
+            self.next += 1 + count;
+            self.menu = Some(Open {
+                id,
+                row,
+                number,
+                card: None,
+                written: None,
+            });
+            self.version += 1;
+        }
+        true
+    }
+
+    /// False when none is open.
+    pub(crate) fn close_menu(&mut self, now: Instant) -> bool {
+        let Some(open) = self.menu.take() else {
+            return false;
+        };
+        self.turn_arrow(&open.id, 0.0, now);
+        self.version += 1;
+        true
+    }
+
+    fn turn_arrow(&mut self, id: &Id, to: f32, now: Instant) {
+        if let Some(shown) = self.shown.iter_mut().find(|shown| shown.id() == Some(id)) {
+            shown.look.on.swing_to(to, PRESS, now);
+            let around = shown.around(&self.theme);
+            self.touch(around);
+        }
+    }
+
+    pub(crate) fn point_to(&mut self, row: Option<usize>) {
+        if let Some(open) = &mut self.menu
+            && open.row != row
+        {
+            open.row = row;
+            self.version += 1;
+        }
+    }
+
+    pub(crate) fn size(&self) -> (f32, f32) {
+        self.size
+    }
+
+    /// The mouse holds a scroll bar.
+    pub(crate) fn has_bar(&self) -> bool {
+        self.bar.is_some()
+    }
+
+    pub(crate) fn row_at_mouse(&self) -> Option<usize> {
+        self.row_under_mouse().map(|(_, row)| row)
+    }
+
+    /// Scrolls a list to one of its rows. `at_once` when nobody saw it yet.
+    pub(crate) fn reveal_row(
+        &mut self,
+        list: &Id,
+        row: Option<usize>,
+        at_once: bool,
+        now: Instant,
+    ) {
+        let Some(at) = self.shown.iter().position(|shown| shown.id() == Some(list)) else {
+            return;
+        };
+        if let Some(row) = row {
+            self.scroll_to(at, Some(row), now);
+        }
+        if at_once {
+            self.scrolls.iter_mut().for_each(Scroll::arrive);
+            self.settle(now);
+        }
+    }
+
+    /// The user wants this row of the menu that is open.
+    pub(crate) fn choose(&mut self, row: usize, now: Instant) -> bool {
+        if let Some((menu, ..)) = self.menu() {
+            self.wanted_row = (menu.chosen != Some(row)).then(|| (menu.id.clone(), row));
+        }
+        self.close_menu(now)
     }
 
     /// For the message that you gave to [`Accessibility`](crate::Accessibility), with its `wparam` and
@@ -1020,6 +1218,18 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     self.want_row(list, row);
                 }
                 _ => {}
+            }
+            return None;
+        }
+        if let Some((menu, ..)) = self.menu()
+            && let Some(open) = &self.menu
+            && let Some(row) = (0..menu.choices.len()).find(|row| open.row_number(*row) == wparam)
+        {
+            match lparam {
+                CLICK => {
+                    self.choose(row, now);
+                }
+                _ => self.point_to(Some(row)),
             }
             return None;
         }
@@ -1043,7 +1253,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         }
         match lparam {
             CLICK => {
+                let was_open = self.open_menu_of(&id).is_some();
+                self.close_menu(now);
                 self.set_focus(Some(id), true);
+                if was_open {
+                    return None;
+                }
                 self.press_focused(now)
             }
             FOCUS => {
@@ -1333,8 +1548,9 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                     if button.main {
                         canvas.cast(area, theme.button_radius, &theme.main_shadows)?;
                     }
-                    shown.draw_button(button, area, focused, &canvas)
+                    shown.draw_button((button.main, false), area, focused, &canvas)
                 }
+                Control::Menu(_) => shown.draw_button((false, true), area, focused, &canvas),
                 Control::Switch(_) => switch::draw(area, look, focused, &canvas),
                 Control::Checkbox(_) => checkbox::draw(area, &shown.text, look, focused, &canvas),
                 Control::Choice(_) => picker::draw_choice(area, &shown.text, look, &canvas),
@@ -1459,6 +1675,7 @@ impl<Id> Control<Id> {
             Control::Choice(choice) => Some(&choice.id),
             Control::Slider(slider) => Some(&slider.id),
             Control::Field(field) => Some(&field.id),
+            Control::Menu(menu) => Some(&menu.id),
             Control::Rows(rows) => Some(&rows.id),
             Control::Label(_) | Control::Progress(_) => None,
         }
@@ -1473,6 +1690,7 @@ impl<Id> Control<Id> {
             Control::Choice(choice) => choice.enabled,
             Control::Slider(slider) => slider.enabled,
             Control::Field(field) => !field.kind.disabled,
+            Control::Menu(menu) => menu.enabled,
             Control::Rows(rows) => rows.rows.count > 0,
             Control::Label(_) | Control::Progress(_) => false,
         }
@@ -1501,7 +1719,11 @@ impl<Id> Control<Id> {
             Control::Choice(Choice { chosen, .. }) => *chosen,
             Control::Slider(slider) => return slider.part(),
             Control::Progress(progress) => return progress.part(),
-            Control::Button(_) | Control::Field(_) | Control::Label(_) | Control::Rows(_) => false,
+            Control::Button(_)
+            | Control::Field(_)
+            | Control::Label(_)
+            | Control::Menu(_)
+            | Control::Rows(_) => false,
         })
     }
 }
@@ -1554,6 +1776,10 @@ impl<Id> Shown<Id> {
                 let width = self.text.metrics().width.ceil() + 2.0 * SIDE;
                 (width, theme.button_height)
             }
+            Control::Menu(_) => {
+                let width = self.text.metrics().width.ceil() + 2.0 * SIDE + menu::MORE;
+                (width, theme.button_height)
+            }
             Control::Choice(_) => {
                 let width = self.text.metrics().width.ceil() + 2.0 * picker::SIDE;
                 (width, theme.button_height - 2.0 * picker::GAP)
@@ -1598,7 +1824,7 @@ impl<Id> Shown<Id> {
 
     fn draw_button(
         &self,
-        button: &Button<Id>,
+        (main, arrow): (bool, bool),
         area: D2D_RECT_F,
         focused: bool,
         canvas: &Canvas,
@@ -1607,12 +1833,12 @@ impl<Id> Shown<Id> {
             target, theme, now, ..
         } = *canvas;
         let text = &self.text;
-        let (fill, ink) = if button.main {
+        let (fill, ink) = if main {
             (theme.accent, theme.on_accent)
         } else {
             (theme.fill, theme.on_fill)
         };
-        let (fill_hover, ink_hover) = if button.main {
+        let (fill_hover, ink_hover) = if main {
             (theme.accent_hover, theme.on_accent_hover)
         } else {
             (theme.fill_hover, theme.on_fill_hover)
@@ -1646,12 +1872,17 @@ impl<Id> Shown<Id> {
                 &brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
+            let arrow = if arrow {
+                menu::draw_arrow(area, SIDE, self.look.on.value(now), &brush, target)
+            } else {
+                Ok(())
+            };
             if focused {
                 draw_focus(&shape, theme, &brush, target);
             }
             target.SetTransform(&before);
+            arrow
         }
-        Ok(())
     }
 }
 
@@ -1678,6 +1909,7 @@ fn writing<'a, Id>(control: &'a Control<Id>, theme: &Theme) -> Writing<'a> {
     match control {
         Control::Button(button) => ordinary(&button.text, if button.main { 600 } else { 500 }),
         Control::Choice(choice) => ordinary(&choice.text, 500),
+        Control::Menu(menu) => ordinary(menu.text(), 500),
         Control::Slider(slider) => ordinary(&slider.text, 600),
         Control::Switch(_) | Control::Progress(_) | Control::Field(_) | Control::Rows(_) => {
             ordinary("", 400)
