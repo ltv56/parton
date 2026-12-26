@@ -17,8 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   and the keyboard, in light, dark, and the contrast themes of Windows, and screen
   readers can use it. `Group` puts controls in rows and columns, and a `Label` next to a
   button goes on in the next line, or ends in "…", so the button stays whole. A `Group`
-  can be on a card with a soft shadow. With `scroll` it takes the height that is left,
-  and the rest scrolls, with the wheel, a bar and the keyboard. A `Switch` is on or off,
+  can be on a card with a soft shadow, and can have a `width` of its own. With `scroll`
+  it takes the height that is left, and the rest scrolls, with the wheel, a bar and the keyboard. A `Switch` is on or off,
   and a `Checkbox` has a text. In a `Picker` one of a few choices is chosen. A `Slider`
   is for a number. `Progress` tells how much is done, or only that something is going on.
   A `Field` is for text, in one line
@@ -34,5 +34,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   behind, and the value of a slider comes out of its knob. A `Host` runs all of it in a
   window of the app: it takes the messages, and its `next_event` tells what the user did,
   which includes keys for shortcuts.
-- Five examples: an ordinary window, an overlay, an effect, controls, and a small app for
-  things to do.
+- Seven examples: an ordinary window, an overlay, an effect, a button that counts, all
+  controls, and two small apps, for things to do and for settings. A guide goes through the one that counts.

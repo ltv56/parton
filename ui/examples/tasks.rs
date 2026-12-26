@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::{fs, io};
 
 use parton_ui::{Button, Checkbox, Event, Field, Group, Host, Icon, Label, Picker, Ui};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SW_SHOWDEFAULT, ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WNDCLASSW,
     WS_OVERLAPPEDWINDOW,
 };
-use windows::core::{Result, w};
+use windows::core::{Error, Result, w};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Id {
@@ -105,11 +105,17 @@ impl Task {
 
 impl App {
     fn new(hwnd: HWND, file: Option<PathBuf>) -> Result<Self> {
+        let tasks = file
+            .as_deref()
+            .map(load)
+            .transpose()
+            .map_err(|e| Error::new(E_FAIL, format!("could not read the file: {e}")))?
+            .unwrap_or_default();
         let host = Rc::new(Host::new(hwnd.0)?);
         HOST.set(Some(host.clone()));
         let mut app = Self {
             host,
-            tasks: file.as_deref().map(load).unwrap_or_default(),
+            tasks,
             file,
             found: Vec::new(),
             chosen: None,
@@ -299,10 +305,14 @@ fn change(task: &Task) -> Group<Id> {
         .with(below)
 }
 
-/// A line that makes no sense is left out.
-fn load(file: &Path) -> Vec<Task> {
-    let text = fs::read_to_string(file).unwrap_or_default();
-    text.lines().filter_map(Task::from_line).collect()
+/// A line that makes no sense is left out. A file that is there but can't be read is an error, or the next change would
+/// write over it.
+fn load(file: &Path) -> io::Result<Vec<Task>> {
+    let text = match fs::read_to_string(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    Ok(text.lines().filter_map(Task::from_line).collect())
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -328,7 +338,16 @@ fn main() -> Result<()> {
     app.show();
     app.host.focus(&Id::New);
     let _ = unsafe { ShowWindow(hwnd, SW_SHOWDEFAULT) };
-    while let Some(event) = app.host.next_event()? {
+    loop {
+        let event = match app.host.next_event() {
+            Ok(Some(event)) => event,
+            Ok(None) => return Ok(()),
+            // what the user wrote is worth more than one frame
+            Err(e) => {
+                eprintln!("could not draw: {e}");
+                continue;
+            }
+        };
         let changed = event != Event::Show;
         app.handle(event);
         app.show();
@@ -336,7 +355,6 @@ fn main() -> Result<()> {
             eprintln!("could not save: {e}");
         }
     }
-    Ok(())
 }
 
 fn window() -> Result<HWND> {

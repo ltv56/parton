@@ -72,6 +72,21 @@ cargo run -p parton-ui --example tasks -- tasks.txt
 - Ctrl+C, Ctrl+V and an input method work in the fields.
 - Close it and run it again. Everything is still there.
 
+## The settings
+
+```sh
+cargo run -p parton-ui --example settings -- settings.txt
+```
+
+- Change everything once, with the mouse and with the keyboard. Each change is in the file at once.
+- Choose a folder, and open the dialog again and cancel it. While a dialog is open, the window behind it can't be used, and it is still drawn when you move the dialog over it.
+- Change the look, also with "System" and then in the settings of Windows. The title bar goes along.
+- Make the window low. The page scrolls, and Tab brings what has the focus into view.
+- Go to the other page and back, with the mouse, and with the arrow keys in the list at the left. The name of the PC is still there.
+- Make the window narrow. The list at the left stays as wide as it was.
+- Reset asks first. After "Yes" it is pale, because there is nothing left to reset.
+- Close it and run it again. Everything is as you left it.
+
 ## Memory
 
 A small window should stay near 10 MiB of private memory after a hundred frames, and no graphics driver should be loaded. Compare a release build before and after the change, on the same machine, at least three runs each.

@@ -239,16 +239,19 @@ It panics instead of returning errors: on a negative width, so clamp the width o
 
 `parton-ui` is a crate of its own, so an app that only draws does not pay for it. You make the window, and hand its messages to a `Host`. You say which controls there are, in rows and columns, and get back the `id` of the one that was clicked. It keeps the small things: what is under the mouse, what has the focus, what is still moving. It also tells which part of the window has to be drawn again, so a moving switch does not cost a whole window.
 
-It follows the light, dark or contrast theme of Windows, or takes colours and sizes of your own. Screen readers find them through [AccessKit](https://github.com/AccessKit/accesskit). To try it:
+It follows the light, dark or contrast theme of Windows, or takes colours and sizes of your own. Screen readers find them through [AccessKit](https://github.com/AccessKit/accesskit).
+
+[docs/first-window.md](docs/first-window.md) goes through a first small app. To see all controls:
 
 ```sh
 cargo run -p parton-ui --example controls
 ```
 
-[ui/examples/tasks.rs](ui/examples/tasks.rs) is a whole small app, a list of things to do with search, undo and shortcuts:
+Two small apps, a list of things to do ([ui/examples/tasks.rs](ui/examples/tasks.rs)) and a settings window ([ui/examples/settings.rs](ui/examples/settings.rs)):
 
 ```sh
 cargo run -p parton-ui --example tasks
+cargo run -p parton-ui --example settings
 ```
 
 For a window that also shows other things, leave out the `Host` and pass on the mouse, the keyboard and the frames to `Ui` yourself.
