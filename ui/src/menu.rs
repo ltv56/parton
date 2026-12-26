@@ -5,7 +5,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::core::Result;
 
-use crate::Key;
+use crate::{Area, Key};
 
 /// Between the text and the arrow.
 const GAP: f32 = 12.0;
@@ -37,6 +37,16 @@ pub(crate) struct Open<Id> {
     pub(crate) id: Id,
     /// Where the mouse or the keyboard is.
     pub(crate) row: Option<usize>,
+    /// Stands for the list outside of the app, and the numbers after it for its rows. Not used again.
+    pub(crate) number: usize,
+    /// Where the list is, in the units of the window. None when it is not known, or when it scrolls.
+    pub(crate) card: Option<Area>,
+}
+
+impl<Id> Open<Id> {
+    pub(crate) fn row_number(&self, row: usize) -> usize {
+        self.number + 1 + row
+    }
 }
 
 impl<Id> Menu<Id> {

@@ -128,6 +128,10 @@ impl<Id: Clone + PartialEq> Menus<Id> {
             let place = place(self.window, menu, button, ui.theme());
             (menu.id.clone(), rows, place, row)
         });
+        let wanted = wanted.map(|(id, rows, (place, card), row)| {
+            ui.menu_at(card);
+            (id, rows, place, row)
+        });
         let mut changes = Vec::new();
         let stays = matches!((&self.open, &wanted), (Some((id, popup)), Some((wanted, rows, place, _)))
             if id == wanted && popup.menu == *rows && popup.place == *place);
@@ -373,7 +377,8 @@ fn of_menu(theme: &Theme) -> Theme {
     theme
 }
 
-fn place<Id>(window: HWND, menu: &Menu<Id>, button: Area, theme: &Theme) -> Place {
+/// Also in units from the corner of the window, unless it scrolls.
+fn place<Id>(window: HWND, menu: &Menu<Id>, button: Area, theme: &Theme) -> (Place, Option<Area>) {
     // SAFETY: a window that is gone gives 0.
     let scale = unsafe { GetDpiForWindow(window) }.max(1) as f32 / 96.0;
     let mut corner = POINT::default();
@@ -403,7 +408,28 @@ fn place<Id>(window: HWND, menu: &Menu<Id>, button: Area, theme: &Theme) -> Plac
         menu.choices.len() as f32 * theme.button_height + 2.0 * PADDING,
     );
     let around = reach(&theme.menu_shadows).max(1.0).ceil();
-    fit(button, size, screen.rcWork, scale, around)
+    let place = fit(button, size, screen.rcWork, scale, around);
+    let units = |pixels: i32| pixels as f32 / scale;
+    let (left, top) = (units(place.left - corner.x), units(place.top - corner.y));
+    let around = place.around;
+    let card = Area {
+        left: left + around,
+        top: top + around,
+        right: left + units(place.width) - around,
+        bottom: top + units(place.height) - around,
+    };
+    (place, (!place.scrolls).then_some(card))
+}
+
+/// Where one of `count` rows is when all of them can be seen.
+pub(crate) fn row(card: Area, row: usize, count: usize) -> Area {
+    let height = (card.bottom - card.top - 2.0 * PADDING) / count as f32;
+    let top = card.top + PADDING + row as f32 * height;
+    Area {
+        top,
+        bottom: top + height,
+        ..card
+    }
 }
 
 /// Under the button, or above it when there is more room. All but `size` and `around` is in pixels.

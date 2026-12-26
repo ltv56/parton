@@ -1064,16 +1064,38 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         }
     }
 
+    pub(crate) fn open_menu_of(&self, id: &Id) -> Option<&Open<Id>> {
+        self.menu.as_ref().filter(|open| open.id == *id)
+    }
+
+    /// The list of the open menu is here now.
+    pub(crate) fn menu_at(&mut self, card: Option<Area>) {
+        if let Some(open) = &mut self.menu
+            && open.card != card
+        {
+            open.card = card;
+            self.version += 1;
+        }
+    }
+
     /// False when it is no menu.
     fn open_menu(&mut self, id: &Id, now: Instant) -> bool {
         let Some(Control::Menu(menu)) = self.find(id).map(|shown| &shown.control) else {
             return false;
         };
         if !menu.choices.is_empty() {
-            let row = menu.chosen.filter(|row| *row < menu.choices.len());
+            let count = menu.choices.len();
+            let row = menu.chosen.filter(|row| *row < count);
             let id = id.clone();
             self.turn_arrow(&id, 1.0, now);
-            self.menu = Some(Open { id, row });
+            let number = self.next;
+            self.next += 1 + count;
+            self.menu = Some(Open {
+                id,
+                row,
+                number,
+                card: None,
+            });
             self.version += 1;
         }
         true
@@ -1167,6 +1189,18 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
             return None;
         }
+        if let Some((menu, ..)) = self.menu()
+            && let Some(open) = &self.menu
+            && let Some(row) = (0..menu.choices.len()).find(|row| open.row_number(*row) == wparam)
+        {
+            match lparam {
+                CLICK => {
+                    self.choose(row, now);
+                }
+                _ => self.point_to(Some(row)),
+            }
+            return None;
+        }
         let at = self.shown.iter().position(|shown| shown.number == wparam)?;
         if lparam == SHOW && !moved {
             self.scroll_to(at, None, now);
@@ -1187,7 +1221,12 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         }
         match lparam {
             CLICK => {
+                let was_open = self.open_menu_of(&id).is_some();
+                self.close_menu(now);
                 self.set_focus(Some(id), true);
+                if was_open {
+                    return None;
+                }
                 self.press_focused(now)
             }
             FOCUS => {
