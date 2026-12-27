@@ -1,6 +1,11 @@
 # Parton
 
-Lightweight Rust building blocks for native Windows apps. Today it draws windows and effects, and it moves things.
+Lightweight Rust building blocks for native Windows apps: controls, windows and effects that you draw yourself, and things that move.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/controls-dark.png">
+  <img src="docs/controls-light.png" alt="Two windows made with parton-ui: settings with a text field, a menu, switches and a slider, and a list of tasks">
+</picture>
 
 > **Not ready for use.** There is no release yet, and the API can change at any time.
 
