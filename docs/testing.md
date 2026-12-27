@@ -69,6 +69,8 @@ cargo run -p parton-ui --example tasks -- tasks.txt
 - Tab goes through everything. In a field it selects the text, so that you can write over it.
 - Choose a task. Its text and when it is for can be changed at the bottom.
 - Ctrl+N, Ctrl+F, F2, Delete in the list, and Ctrl+Z do what the comment at the top of the example says, also while you write in a field, where Delete and Ctrl+Z are for its text.
+- In the search field an × comes with the first letter. It deletes the text, and so does Esc. Ctrl+Z in the field
+  brings the text back.
 - Ctrl+C, Ctrl+V and an input method work in the fields.
 - Close it and run it again. Everything is still there.
 

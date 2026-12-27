@@ -35,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, w};
 
-use crate::field::{Kind, SIDE};
+use crate::field::Kind;
 use crate::scroll::wheel_lines;
 use crate::{Area, Color, Theme, Ui};
 
@@ -77,6 +77,7 @@ enum Change {
     /// None for the window itself.
     Focus(Option<Rc<Input>>, HWND),
     Select(Rc<Input>),
+    Clear(Rc<Input>),
     Remove(Rc<Input>),
 }
 
@@ -177,6 +178,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
             let place = place(
                 *area,
                 *window,
+                field.kind.sides(),
                 dpi as f32 / 96.0,
                 style.line * i32::from(field.kind.lines),
             );
@@ -188,6 +190,11 @@ impl<Id: Clone + PartialEq> Fields<Id> {
                 changes.push(Change::Place(input, place, (!same).then(|| style.clone())));
             }
         }
+        for (field, ..) in wanted.iter().filter(|(field, ..)| field.kind.search) {
+            let filled = self.input(&field.id).is_filled();
+            ui.set_filled(&field.id, filled);
+        }
+        let clear = ui.take_clear().map(|id| Change::Clear(self.input(&id)));
         let id = focused(ui).cloned();
         let focus = id.as_ref().map(|id| self.input(id));
         let came = std::mem::replace(&mut self.focus, id.clone()) != id;
@@ -210,6 +217,7 @@ impl<Id: Clone + PartialEq> Fields<Id> {
         {
             changes.push(Change::Select(input.clone()));
         }
+        changes.extend(clear);
         ui.set_typing(ours && focus.is_some());
         // After the focus went away from them, or Windows picks another place for it.
         changes.extend(gone.into_iter().map(|(_, input)| Change::Remove(input)));
@@ -340,6 +348,7 @@ impl FieldChanges {
                     input.place(place);
                 }
                 Change::Remove(input) => input.remove(),
+                Change::Clear(input) => input.clear(),
                 Change::Select(input) => {
                     let all = (Some(WPARAM(0)), Some(LPARAM(-1)));
                     // SAFETY: for a window that is gone it does nothing.
@@ -580,6 +589,24 @@ impl Input {
         }
     }
 
+    fn is_filled(&self) -> bool {
+        let edit = self.edit.get();
+        // SAFETY: it only asks.
+        !self.text.borrow().is_empty()
+            || !edit.is_invalid() && unsafe { GetWindowTextLengthW(edit) } > 0
+    }
+
+    /// As if the user did it, so it can be undone.
+    fn clear(&self) {
+        let edit = self.edit.get();
+        let nothing = LPARAM(w!("").0 as isize);
+        // SAFETY: the empty text outlives the call. For a window that is gone it does nothing.
+        unsafe {
+            SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            SendMessageW(edit, EM_REPLACESEL, Some(WPARAM(1)), Some(nothing));
+        }
+    }
+
     /// What is selected, or the word before the cursor.
     fn delete_word(&self) {
         let edit = self.edit.get();
@@ -696,7 +723,13 @@ impl Drop for Style {
 
 /// Where the text is in the frame of a field. `height` is for all lines that are seen at once. The field is only seen
 /// in `window`.
-fn place(area: Area, window: Option<Area>, scale: f32, height: i32) -> Place {
+fn place(
+    area: Area,
+    window: Option<Area>,
+    (left, right): (f32, f32),
+    scale: f32,
+    height: i32,
+) -> Place {
     let pixels = |area: Area| {
         let edge = |units: f32| (units * scale).round() as i32;
         RECT {
@@ -707,8 +740,8 @@ fn place(area: Area, window: Option<Area>, scale: f32, height: i32) -> Place {
         }
     };
     let mut all = pixels(Area {
-        left: area.left + SIDE,
-        right: (area.right - SIDE).max(area.left + SIDE),
+        left: area.left + left,
+        right: (area.right - right).max(area.left + left),
         ..area
     });
     let height = height.min(all.bottom - all.top);
@@ -875,6 +908,14 @@ unsafe extern "system" fn edit_procedure(
                 if lparam.0 & 1 << 30 == 0 {
                     input.say(Said::Entered);
                 }
+                return LRESULT(0);
+            }
+            (WM_KEYDOWN, ESCAPE) if input.kind.borrow().search && input.is_filled() => {
+                input.clear();
+                return LRESULT(0);
+            }
+            // It was for the text. The window may close with it, so the user has to press it again.
+            (WM_KEYDOWN, ESCAPE) if input.kind.borrow().search && lparam.0 & 1 << 30 != 0 => {
                 return LRESULT(0);
             }
             // It means nothing in a field, but maybe something in the window.

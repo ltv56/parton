@@ -168,7 +168,7 @@ impl App {
             .gap(12.0)
             .with(head)
             .with(add)
-            .with(Field::new(Id::Find, "Find").hint("Find"))
+            .with(Field::new(Id::Find, "Find").hint("Find").search())
             .with(list);
         if let Some(task) = self.chosen.map(|at| &self.tasks[at]) {
             window = window.with(change(task));
