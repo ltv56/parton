@@ -48,6 +48,7 @@ impl Bitmap {
         }
     }
 
+    #[allow(dead_code, reason = "not every test needs it")]
     pub fn draw<R>(&self, surface: &Surface, paint: impl FnMut(&Frame) -> Result<R>) -> Result<R> {
         surface.draw(self.dc.0, self.width, self.height, paint)
     }

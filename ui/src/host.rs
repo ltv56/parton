@@ -23,9 +23,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClientRect, IsChild, IsIconic, IsWindowVisible, IsZoomed, MSG,
     MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
     PostQuitMessage, QS_ALLINPUT, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SetWindowPos, TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
+    SetWindowPos, TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_DPICHANGED,
+    WM_DPICHANGED_AFTERPARENT, WM_ERASEBKGND, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCOLORCHANGE,
 };
 use windows::core::{BOOL, Error, Result, w};
 
@@ -252,6 +253,12 @@ impl<Id: Clone + PartialEq> Host<Id> {
                 // SAFETY: Windows gives a rectangle with this message, says the caller.
                 let suggested = unsafe { *(lparam as *const RECT) };
                 self.new_dpi((wparam & 0xFFFF) as f32, suggested);
+            }
+            // Instead of the one above, for a window inside of another one. Its size is up to the app.
+            WM_DPICHANGED_AFTERPARENT => {
+                self.set_dpi(self.scale() * 96.0);
+                self.redraw(None);
+                return None;
             }
             _ if msg == self.asked => {
                 let now = Instant::now();
@@ -631,11 +638,15 @@ impl<Id: Clone + PartialEq> Host<Id> {
         (message.message == WM_KEYDOWN && ours && (function || shortcut)).then_some(key.0)
     }
 
-    fn new_dpi(&self, dpi: f32, suggested: RECT) {
+    fn set_dpi(&self, dpi: f32) {
         let changed = self.parts.borrow().surface.set_dpi(dpi);
         if let Err(error) = changed {
             self.failed.set(Some(error));
         }
+    }
+
+    fn new_dpi(&self, dpi: f32, suggested: RECT) {
+        self.set_dpi(dpi);
         // SAFETY: the window is ours.
         unsafe {
             // The suggested rectangle is for the restored size, so it would shrink a maximized window.
