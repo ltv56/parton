@@ -7,12 +7,20 @@ rust-version = "1.88"
 description = "Controls for windows drawn with Parton"
 repository = "https://github.com/ltv56/parton"
 license = "MIT"
+keywords = ["windows", "gui", "controls", "ui", "direct2d"]
+categories = ["gui", "os::windows-apis"]
+include = ["/src", "/examples", "/README.md", "/LICENSE"]
 publish = false
+
+[package.metadata.docs.rs]
+# there is nothing to see on Linux, where docs.rs builds by default
+default-target = "x86_64-pc-windows-msvc"
+targets = []
 
 [dependencies]
 accesskit = "0.25.2"
 accesskit_windows = "0.35.2"
-parton = { path = ".." }
+parton = { version = "0.1.0", path = ".." }
 taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 windows = { version = "0.101", features = [
     "Foundation_Numerics",
