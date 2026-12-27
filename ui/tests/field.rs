@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::{
     EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_GETPASSWORDCHAR, EM_GETSEL, EM_SETSEL, EM_UNDO,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, IsWindowEnabled, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE,
     VK_RETURN, VK_SHIFT, VK_TAB,
@@ -838,4 +839,156 @@ fn a_password_has_one_line() {
         let area = app.ui.area(&1).unwrap();
         assert_eq!(area.bottom - area.top, one.bottom - one.top);
     }
+}
+
+/// Only the field 1, for a search.
+fn search(app: &mut App, enabled: bool) -> HWND {
+    let field = Field::new(1, "Tìm").search().enabled(enabled);
+    let column = Group::column().padding(20.0).with(field);
+    app.ui.show(column, Instant::now());
+    app.run();
+    app.edits()[0]
+}
+
+/// The middle of the × in the field 1.
+fn cross(app: &App) -> (f32, f32) {
+    let area = app.ui.area(&1).unwrap();
+    (area.right - 18.0, (area.top + area.bottom) / 2.0)
+}
+
+fn click_at(app: &mut App, down: (f32, f32), up: (f32, f32)) {
+    let now = Instant::now();
+    app.ui.mouse_moved(Some(down), now);
+    assert!(app.ui.mouse_down(down, now));
+    app.ui.mouse_moved(Some(up), now);
+    assert_eq!(app.ui.mouse_up(up, now), None);
+    app.run();
+}
+
+#[test]
+fn a_click_on_the_cross_deletes_the_text() {
+    let mut app = App::new();
+    let edit = search(&mut app, true);
+    app.write(edit, "Tiếng Việt");
+    app.events();
+    unsafe { SetFocus(Some(app.hwnd)) }.unwrap();
+    app.run();
+    let cross = cross(&app);
+    click_at(&mut app, cross, cross);
+    assert_eq!(app.fields.text(&1), "");
+    assert_eq!(app.events(), [(1, FieldEvent::Changed)]);
+    // so the user can go on with another word
+    assert_eq!(focus(), edit);
+    unsafe { SendMessageW(edit, EM_UNDO, None, None) };
+    app.run();
+    assert_eq!(app.fields.text(&1), "Tiếng Việt");
+}
+
+#[test]
+fn only_a_whole_click_on_the_cross_counts() {
+    let mut app = App::new();
+    let edit = search(&mut app, true);
+    let cross = cross(&app);
+    let beside = (cross.0 - 60.0, cross.1);
+    // nothing to delete
+    click_at(&mut app, cross, cross);
+    assert_eq!(app.events(), []);
+    app.write(edit, "ab");
+    app.events();
+    click_at(&mut app, cross, beside);
+    click_at(&mut app, beside, cross);
+    assert_eq!(app.fields.text(&1), "ab");
+    // the mouse went away while it was down
+    app.ui.mouse_down(cross, Instant::now());
+    app.ui.mouse_lost(Instant::now());
+    app.ui.mouse_up(cross, Instant::now());
+    app.run();
+    assert_eq!((app.fields.text(&1).as_str(), app.events()), ("ab", vec![]));
+}
+
+#[test]
+fn a_search_that_is_off_keeps_its_text() {
+    let mut app = App::new();
+    let edit = search(&mut app, true);
+    app.write(edit, "ab");
+    search(&mut app, false);
+    let cross = cross(&app);
+    assert!(!app.ui.mouse_down(cross, Instant::now()));
+    app.ui.mouse_up(cross, Instant::now());
+    app.run();
+    assert_eq!(app.fields.text(&1), "ab");
+}
+
+#[test]
+fn escape_deletes_a_search_before_the_window_hears_of_it() {
+    let mut app = App::new();
+    let edit = search(&mut app, true);
+    app.write(edit, "ab");
+    app.events();
+    app.key(edit, VK_ESCAPE);
+    assert_eq!(app.fields.text(&1), "");
+    assert_eq!(app.events(), [(1, FieldEvent::Changed)]);
+    // the key is still down, and the window may close with it
+    let (key, again) = (WPARAM(VK_ESCAPE.0.into()), LPARAM(1 | 1 << 30));
+    unsafe { PostMessageW(Some(edit), WM_KEYDOWN, key, again) }.unwrap();
+    app.run();
+    assert_eq!(app.keys, []);
+    app.key(edit, VK_ESCAPE);
+    assert_eq!(app.keys, [VK_ESCAPE]);
+}
+
+#[test]
+fn a_search_has_room_for_its_pictures() {
+    let mut app = App::new();
+    let edit = search(&mut app, true);
+    let area = app.ui.area(&1).unwrap();
+    let place = app.place(edit);
+    let scale = unsafe { GetDpiForWindow(app.hwnd) } as f32 / 96.0;
+    assert_eq!(place.left, ((area.left + 37.0) * scale).round() as i32);
+    assert_eq!(place.right, ((area.right - 36.0) * scale).round() as i32);
+    // the text does not jump when the cross comes
+    app.write(edit, "a");
+    assert_eq!(app.place(edit), place);
+}
+
+#[test]
+fn the_cross_is_there_as_long_as_there_is_a_text() {
+    let mut app = App::new();
+    let edit = search(&mut app, true);
+    let surface = Surface::new(96.0).unwrap();
+    let at = cross(&app);
+    let draw = |app: &mut App| {
+        let bitmap = Bitmap::new(300, 200);
+        let now = Instant::now() + Duration::from_secs(1);
+        let paint = |frame: &Frame| app.ui.draw(frame, now);
+        bitmap.draw(&surface, paint).unwrap();
+        assert!(!app.ui.needs_frame());
+        bitmap.pixels()
+    };
+    let empty = draw(&mut app);
+    app.write(edit, "ab");
+    assert!(app.ui.needs_frame());
+    let filled = draw(&mut app);
+    let changed: Vec<_> = (0..empty.len())
+        .filter(|at| empty[*at] != filled[*at])
+        .collect();
+    assert!(!changed.is_empty());
+    for pixel in changed {
+        let (x, y) = ((pixel % 300) as f32, (pixel / 300) as f32);
+        assert!((x - at.0).abs() < 8.0 && (y - at.1).abs() < 8.0);
+    }
+    // it lights up under the mouse
+    app.ui.mouse_moved(Some(at), Instant::now());
+    assert!(app.ui.needs_frame());
+    assert!(draw(&mut app) != filled);
+    app.fields.set_text(&1, "");
+    app.run();
+    assert!(app.ui.needs_frame());
+    assert!(draw(&mut app) == empty);
+    // nobody can use it in a field that is off
+    search(&mut app, false);
+    let empty = draw(&mut app);
+    app.fields.set_text(&1, "ab");
+    app.run();
+    assert!(draw(&mut app) == empty);
 }
