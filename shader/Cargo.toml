@@ -6,7 +6,15 @@ rust-version = "1.85"
 description = "Compiles effects for Parton in the build script of an app"
 repository = "https://github.com/ltv56/parton"
 license = "MIT"
+keywords = ["windows", "hlsl", "shader", "direct2d"]
+categories = ["graphics", "development-tools::build-utils", "os::windows-apis"]
+include = ["/src", "/README.md", "/LICENSE"]
 publish = false
+
+[package.metadata.docs.rs]
+# there is nothing to see on Linux, where docs.rs builds by default
+default-target = "x86_64-pc-windows-msvc"
+targets = []
 
 [dependencies]
 windows-link = "0.101"

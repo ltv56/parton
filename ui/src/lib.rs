@@ -53,3 +53,8 @@ pub use slider::Slider;
 pub use switch::Switch;
 pub use theme::{Color, Theme};
 pub use ui::{Key, Ui};
+
+/// Compiles the code in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
