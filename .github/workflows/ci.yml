@@ -30,6 +30,12 @@ jobs:
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # What goes to crates.io has to build without the rest of the repository. With `publish = false` Cargo does not
+      # let one of them use another one that is not there yet. Nothing is sent.
+      - run: |
+          sed -i '/^publish = false/d' Cargo.toml ui/Cargo.toml shader/Cargo.toml
+          cargo package --workspace --exclude effect-example --locked --allow-dirty
+        shell: bash
 
   # the rust-version in each Cargo.toml
   oldest-rust:

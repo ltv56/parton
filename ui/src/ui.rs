@@ -84,6 +84,10 @@ pub struct Ui<Id> {
     bar: Option<(Id, f32)>,
     /// The mouse is on the bar of this one.
     lit_bar: Option<usize>,
+    /// The mouse went down on the × of the field that is held.
+    clearing: bool,
+    /// The user wants this one to be empty, until [`Fields`](crate::Fields) asks.
+    clear: Option<Id>,
     /// Where the user wants a slider, until the app asks.
     wanted: Option<(Id, f64)>,
     /// The row that the user wants in a list, until the app asks.
@@ -208,6 +212,8 @@ impl Canvas<'_> {
 pub(crate) struct Look {
     hovered: bool,
     pressed: bool,
+    /// A search with a text. For others nobody asks.
+    pub(crate) filled: bool,
     /// From 0 to 1.
     pub(crate) hover: Motion,
     /// From 0 to 1, and a bit past them.
@@ -235,6 +241,8 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             grip: 0.0,
             bar: None,
             lit_bar: None,
+            clearing: false,
+            clear: None,
             wanted: None,
             wanted_row: None,
             hot: None,
@@ -678,6 +686,7 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             return true;
         }
         self.held = self.under_mouse().cloned();
+        self.clearing = self.clear_under_mouse().is_some();
         if self.held.is_some() {
             self.set_focus(self.held.clone(), false);
         }
@@ -703,11 +712,16 @@ impl<Id: Clone + PartialEq> Ui<Id> {
         self.drag_bar(now);
         self.bar = None;
         let clicked = self.over().filter(|over| self.held.as_ref() == Some(*over));
-        // A click into a field only puts the keyboard there.
+        let clear = self
+            .clear_under_mouse()
+            .filter(|id| self.clearing && clicked == Some(*id))
+            .cloned();
+        // Any other click into a field only puts the keyboard there.
         let clicked = clicked.filter(|id| !self.fields().any(|(field, ..)| field.id == **id));
         // The user chose the row when the mouse went down.
         let clicked = clicked.filter(|id| self.rows(id).is_none());
         let clicked = clicked.cloned();
+        self.clear = clear;
         self.held = None;
         self.follow_mouse(now);
         clicked.filter(|id| !self.open_menu(id, now))
@@ -1066,6 +1080,32 @@ impl<Id: Clone + PartialEq> Ui<Id> {
     pub(crate) fn show_focus(&mut self) {
         self.reveal = true;
         self.touch_focus();
+    }
+
+    /// Whether there is something to delete in a search.
+    pub(crate) fn set_filled(&mut self, id: &Id, filled: bool) {
+        let shown = self.shown.iter_mut().find(|shown| shown.id() == Some(id));
+        if let Some(shown) = shown.filter(|shown| shown.look.filled != filled) {
+            // the mouse may still be there when it comes back
+            shown.look = Look {
+                filled,
+                ..Look::new(0.0)
+            };
+            self.stale.add(field::clear_area(shown.area), self.size);
+        }
+    }
+
+    pub(crate) fn take_clear(&mut self) -> Option<Id> {
+        self.clear.take().filter(|id| self.has(id))
+    }
+
+    /// The search with the × under the mouse.
+    fn clear_under_mouse(&self) -> Option<&Id> {
+        let (id, mouse) = (self.under_mouse()?, self.mouse?);
+        let shown = self.find(id)?;
+        let is_search = matches!(&shown.control, Control::Field(field) if field.kind.search);
+        let on_it = shown.look.filled && field::clear_area(shown.area).contains(mouse);
+        (is_search && on_it).then_some(id)
     }
 
     pub(crate) fn set_typing(&mut self, typing: bool) {
@@ -1580,14 +1620,17 @@ impl<Id: Clone + PartialEq> Ui<Id> {
             }
             self.hot = hot;
         }
-        let over = self.over().cloned();
+        let (over, clear) = (self.over().cloned(), self.clear_under_mouse().cloned());
         for shown in &mut self.shown {
             let id = shown.id();
-            // a field looks the same under the mouse, and a list lights up one row
-            if id.is_none() || matches!(shown.control, Control::Field(_) | Control::Rows(_)) {
+            // a list lights up one row
+            if id.is_none() || matches!(shown.control, Control::Rows(_)) {
                 continue;
             }
-            let held = self.held.as_ref() == id;
+            let is_field = matches!(shown.control, Control::Field(_));
+            let held = self.held.as_ref() == id && (!is_field || self.clearing);
+            // only the × of a field
+            let over = if is_field { &clear } else { &over };
             // While one is held, the others do not light up.
             let hovered = over.as_ref() == id && (held || self.held.is_none());
             if shown.look.change(hovered, hovered && held, now) {
@@ -1679,7 +1722,14 @@ impl<Id: Clone + PartialEq> Ui<Id> {
                 Control::Field(field) => {
                     let active = (self.active || self.typing) && !field.kind.disabled;
                     let focused = active && self.focus_at() == Some(at);
-                    field::draw(area, focused, &canvas)
+                    field::draw(area, focused, &canvas)?;
+                    match &shown.text.icon {
+                        Some(icon) => {
+                            let can_clear = look.filled && !field.kind.disabled;
+                            field::draw_search(area, icon, look, can_clear, &canvas)
+                        }
+                        None => Ok(()),
+                    }
                 }
                 Control::Label(label) => shown.draw_label(label, target, theme),
                 Control::Picture(picture) => picture.draw(shown.area, target),
@@ -1757,6 +1807,7 @@ impl Look {
         Self {
             hovered: false,
             pressed: false,
+            filled: false,
             hover: Motion::new(0.0),
             press: Motion::new(0.0),
             on: Motion::new(on),
@@ -1883,6 +1934,7 @@ impl<Id> Shown<Id> {
                 let knob = slider::knob(self.area, self.look.on.value(now));
                 knob.grown(slider::reach(&self.text, theme)).both(around)
             }
+            Control::Field(_) => field::clear_area(self.area).both(around),
             _ => around,
         }
     }
@@ -2068,11 +2120,13 @@ fn writing<'a, Id>(control: &'a Control<Id>, theme: &Theme) -> Writing<'a> {
         Control::Choice(choice) => ordinary(&choice.text, 500),
         Control::Menu(menu) => ordinary(menu.text(), 500),
         Control::Slider(slider) => ordinary(&slider.text, 600),
-        Control::Switch(_)
-        | Control::Progress(_)
-        | Control::Field(_)
-        | Control::Picture(_)
-        | Control::Rows(_) => ordinary("", 400),
+        Control::Switch(_) | Control::Progress(_) | Control::Picture(_) | Control::Rows(_) => {
+            ordinary("", 400)
+        }
+        Control::Field(field) => Writing {
+            icon: field.kind.search.then_some(Icon::SEARCH),
+            ..ordinary("", 400)
+        },
         Control::Checkbox(checkbox) => Writing {
             one_line: false,
             spacing: lines,

@@ -4,7 +4,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use parton_ui::{Color, Event, Field, Group, Host, Label, Slider, Switch, Theme};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, GetDC, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, SetFocus, SetKeyboardState, VIRTUAL_KEY, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN,
@@ -15,13 +18,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowThreadProcessId,
     KillTimer, MSG, PM_REMOVE, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW,
     SendMessageW, SetTimer, SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, WH_GETMESSAGE,
-    WINDOW_EX_STYLE, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_POPUP,
+    WINDOW_EX_STYLE, WM_APP, WM_CHAR, WM_DPICHANGED, WM_DPICHANGED_AFTERPARENT, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_POPUP,
 };
 use windows::core::w;
 
+#[path = "../../tests/bitmap/mod.rs"]
+mod bitmap;
 #[path = "desktop/mod.rs"]
 mod desktop;
+
+use bitmap::Bitmap;
 
 thread_local! {
     static HOST: RefCell<Option<Rc<Host<u32>>>> = const { RefCell::new(None) };
@@ -422,4 +429,42 @@ fn it_asks_for_the_theme_again_when_windows_has_new_colours() {
     unsafe { SendMessageW(app.hwnd, WM_SETTINGCHANGE, None, None) };
     assert_eq!(app.events(), [Event::Show]);
     assert_eq!(asked.get(), 2);
+}
+
+/// The window as it is drawn now.
+fn picture(app: &App) -> Vec<u32> {
+    let bitmap = Bitmap::new(300, 400);
+    unsafe {
+        let _ = RedrawWindow(Some(app.hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+        let dc = GetDC(Some(app.hwnd));
+        BitBlt(bitmap.dc, 0, 0, 300, 400, Some(dc), 0, 0, SRCCOPY).unwrap();
+        ReleaseDC(Some(app.hwnd), dc);
+    }
+    bitmap.pixels()
+}
+
+#[test]
+fn a_window_inside_another_one_draws_in_its_new_scale() {
+    let app = App::new();
+    let right = picture(&app);
+    let dpi = unsafe { GetDpiForWindow(app.hwnd) } as usize * 2;
+    let same = RECT {
+        right: 300,
+        bottom: 400,
+        ..Default::default()
+    };
+    // now it draws in a scale that its window does not have
+    unsafe {
+        let same = LPARAM(&raw const same as isize);
+        SendMessageW(
+            app.hwnd,
+            WM_DPICHANGED,
+            Some(WPARAM(dpi << 16 | dpi)),
+            Some(same),
+        );
+    }
+    assert!(picture(&app) != right);
+    // all that a child hears when its parent moves to another monitor
+    unsafe { SendMessageW(app.hwnd, WM_DPICHANGED_AFTERPARENT, None, None) };
+    assert!(picture(&app) == right);
 }
